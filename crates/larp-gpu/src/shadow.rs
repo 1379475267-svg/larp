@@ -1422,7 +1422,8 @@ static OWNED_LIVE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 const OWNED_COPY_SIZE_BUCKETS: usize = 7;
 const OWNED_COPY_STAT_FIELDS: usize = OWNED_COPY_SIZE_BUCKETS + 1;
 const OWNED_COPY_WINDOW: usize = 0;
-const OWNED_COPY_POOL_MISS: usize = 1;
+// Outcome only: `buffer()` can return None for several pool/refusal reasons.
+const OWNED_COPY_POOL_BUFFER_NONE: usize = 1;
 const OWNED_COPY_POOL_FAILED: usize = 2;
 const OWNED_COPY_POOL_HIT: usize = 3;
 static OWNED_COPY_STATS_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1795,9 +1796,9 @@ pub(crate) fn owned_copy_stats_line() {
         .any(|route| route.iter().any(|value| *value != 0))
     {
         tracing::info!(
-            "owned-copy allocations in last minute (counts by padded size <=64 KiB, <=256 KiB, <=1 MiB, <=4 MiB, <=16 MiB, <=64 MiB, >64 MiB; final value is total bytes): window={:?}, pool_miss={:?}, pool_create_or_hold_failed={:?}, pool_hit={:?}",
+            "owned-copy allocations in last minute (counts by padded size <=64 KiB, <=256 KiB, <=1 MiB, <=4 MiB, <=16 MiB, <=64 MiB, >64 MiB; final value is total bytes): window={:?}, pool_buffer_none={:?}, pool_create_or_hold_failed={:?}, pool_hit={:?}",
             stats[OWNED_COPY_WINDOW],
-            stats[OWNED_COPY_POOL_MISS],
+            stats[OWNED_COPY_POOL_BUFFER_NONE],
             stats[OWNED_COPY_POOL_FAILED],
             stats[OWNED_COPY_POOL_HIT],
         );
@@ -2100,7 +2101,7 @@ impl Shadow {
             (None, OWNED_COPY_WINDOW)
         } else {
             match crate::poolheap::buffer(start as usize, size) {
-                None => (None, OWNED_COPY_POOL_MISS),
+                None => (None, OWNED_COPY_POOL_BUFFER_NONE),
                 Some((heap, offset)) => {
                     let buffer = host()?
                         .owned_title_buffer(size, Some((&heap, offset)))
