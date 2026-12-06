@@ -1456,17 +1456,14 @@ fn record_owned_copy_stats(route: usize, padded_size: u64) {
     if !owned_copy_stats_enabled() {
         return;
     }
-    OWNED_COPY_STATS[route][owned_copy_size_bucket(padded_size)]
-        .fetch_add(1, Ordering::Relaxed);
+    OWNED_COPY_STATS[route][owned_copy_size_bucket(padded_size)].fetch_add(1, Ordering::Relaxed);
     OWNED_COPY_STATS[route][OWNED_COPY_SIZE_BUCKETS].fetch_add(padded_size, Ordering::Relaxed);
 }
 
 fn take_owned_copy_stats() -> Option<[[u64; OWNED_COPY_STAT_FIELDS]; 4]> {
     owned_copy_stats_enabled().then(|| {
         std::array::from_fn(|route| {
-            std::array::from_fn(|field| {
-                OWNED_COPY_STATS[route][field].swap(0, Ordering::Relaxed)
-            })
+            std::array::from_fn(|field| OWNED_COPY_STATS[route][field].swap(0, Ordering::Relaxed))
         })
     })
 }
