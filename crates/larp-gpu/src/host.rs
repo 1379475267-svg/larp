@@ -1977,13 +1977,126 @@ fn vkd3d_reports_faults() -> Option<String> {
 pub(crate) fn host() -> Option<&'static Host> {
     static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| match create() {
-        Ok(host) => Some(host),
+        Ok(host) => {
+            require_ray_queries(&host.device);
+            Some(host)
+        }
         Err(e) => {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
             None
         }
     })
     .as_ref()
+}
+
+/// What a host device's ray-tracing tier means for a run.
+#[derive(Debug, PartialEq, Eq)]
+enum RayQueries {
+    /// Tier 1.1 or above: the host runs the title's ray queries.
+    Supported,
+    /// Below tier 1.1, run anyway (`LARP_ALLOW_NO_RT=1`): host ray tracing
+    /// stays off and the work that needs it is dropped (`crate::rt`).
+    AllowedWithout,
+    /// Below tier 1.1: the run stops before the title gets that far.
+    Refused,
+}
+
+/// The verdict for a device of `tier` (`D3D12_RAYTRACING_TIER`, e.g. 11 for
+/// 1.1; 0 when the query fails), and whether the user allows a run without.
+fn ray_queries(tier: i32, allow_without: bool) -> RayQueries {
+    if tier >= D3D12_RAYTRACING_TIER_1_1.0 {
+        RayQueries::Supported
+    } else if allow_without {
+        RayQueries::AllowedWithout
+    } else {
+        RayQueries::Refused
+    }
+}
+
+/// `LARP_ALLOW_NO_RT`: `1`, `on` or `true` lets a device below ray-tracing
+/// tier 1.1 run.
+fn allow_no_rt(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+/// The device's ray-tracing tier (`D3D12_OPTIONS5.RaytracingTier`), 0 if the
+/// query fails.
+fn raytracing_tier(device: &ID3D12Device) -> i32 {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    // SAFETY: a plain query into a struct of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut options).cast(), size_of_val(&options) as u32)
+    };
+    if asked.is_ok() { options.RaytracingTier.0 } else { 0 }
+}
+
+/// The text a refused run stops with: the tier found, the tier needed, where
+/// the supported GPUs are listed, and how to run anyway.
+fn ray_queries_refusal(tier: i32) -> String {
+    format!(
+        "host device: unsupported GPU: it reports DirectX ray-tracing (DXR) tier {}.{}, and larp needs tier 1.1 \
+         (inline ray queries); without it the title stalls or crashes once it reaches its first 3D scene. This is \
+         a missing GPU capability, not a driver fault or a lost device. GTX 10- and 16-series cards are not \
+         supported (docs/troubleshooting-and-crashes.md). LARP_ALLOW_NO_RT=1 starts the title anyway, with host \
+         ray tracing off.",
+        tier / 10,
+        tier % 10
+    )
+}
+
+/// Stops the run on a host device below ray-tracing tier 1.1 (#1720), unless
+/// `LARP_ALLOW_NO_RT` allows it: the title's ray-traced work would otherwise
+/// be dropped and the title led into a stall or crash (#1705). Only the
+/// run's own device is checked here; `Host::new` (tests, tools) is not.
+fn require_ray_queries(device: &ID3D12Device) {
+    let tier = raytracing_tier(device);
+    match ray_queries(tier, allow_no_rt(std::env::var("LARP_ALLOW_NO_RT").ok().as_deref())) {
+        RayQueries::Supported => {}
+        RayQueries::AllowedWithout => tracing::warn!(
+            tier = format_args!("{}.{}", tier / 10, tier % 10),
+            "host device: below ray-tracing tier 1.1, run anyway (LARP_ALLOW_NO_RT): host ray tracing is off and \
+             its work is dropped; expect stalls or a crash in 3D scenes"
+        ),
+        RayQueries::Refused => {
+            let why = ray_queries_refusal(tier);
+            tracing::error!("{why}");
+            eprintln!("{why}");
+            std::process::exit(EXIT_UNSUPPORTED_GPU);
+        }
+    }
+}
+
+/// The process' exit code for a GPU below the needed ray-tracing tier.
+const EXIT_UNSUPPORTED_GPU: i32 = 3;
+
+#[test]
+fn ray_queries_need_tier_1_1_unless_allowed() {
+    for tier in [D3D12_RAYTRACING_TIER_NOT_SUPPORTED.0, D3D12_RAYTRACING_TIER_1_0.0] {
+        assert_eq!(ray_queries(tier, false), RayQueries::Refused, "tier {tier}");
+        assert_eq!(ray_queries(tier, true), RayQueries::AllowedWithout, "tier {tier}");
+    }
+    for allow in [false, true] {
+        assert_eq!(ray_queries(D3D12_RAYTRACING_TIER_1_1.0, allow), RayQueries::Supported);
+        assert_eq!(ray_queries(D3D12_RAYTRACING_TIER_1_1.0 + 1, allow), RayQueries::Supported);
+    }
+}
+
+#[test]
+fn allow_no_rt_reads_the_usual_switch_words() {
+    for on in ["1", "on", "TRUE", " true "] {
+        assert!(allow_no_rt(Some(on)), "{on:?}");
+    }
+    for off in [None, Some(""), Some("0"), Some("off"), Some("yes")] {
+        assert!(!allow_no_rt(off), "{off:?}");
+    }
+}
+
+#[test]
+fn the_refusal_names_the_tiers_and_the_way_round() {
+    let tier_0 = ray_queries_refusal(D3D12_RAYTRACING_TIER_NOT_SUPPORTED.0);
+    assert!(tier_0.contains("tier 0.0") && tier_0.contains("tier 1.1"), "{tier_0}");
+    assert!(tier_0.contains("LARP_ALLOW_NO_RT=1") && tier_0.contains("not a driver fault"), "{tier_0}");
+    assert!(ray_queries_refusal(D3D12_RAYTRACING_TIER_1_0.0).contains("tier 1.0"));
 }
 
 /// Native driver blob compatibility for the adapter selected by D3D12.
