@@ -8,6 +8,7 @@
 //! Only the first [`MAX_BYTES`] and [`MAX_SAMPLERS`] of a list are read,
 //! and nothing is appended past them.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -162,23 +163,13 @@ fn append_locked(file: &mut std::fs::File, text: &str) -> std::io::Result<()> {
             "the list is over its size cap of {MAX_BYTES} bytes"
         )));
     }
-    let mut had = listed(&String::from_utf8_lossy(&old));
+    let had = listed(&String::from_utf8_lossy(&old));
     let before = had.len();
-    let text: String = text
-        .split_inclusive('\n')
-        .filter(|l| match parse(l) {
-            Some(w) if had.contains(&w) => false,
-            Some(w) => {
-                had.push(w);
-                true
-            }
-            None => true,
-        })
-        .collect();
+    let NewLines { text, count } = new_lines(had, text);
     if text.is_empty() {
         return Ok(());
     }
-    if had.len() > MAX_SAMPLERS {
+    if count > MAX_SAMPLERS {
         return Err(std::io::Error::other(format!(
             "the list holds {before} samplers, its cap is {MAX_SAMPLERS}"
         )));
@@ -192,6 +183,35 @@ fn append_locked(file: &mut std::fs::File, text: &str) -> std::io::Result<()> {
     file.set_len(whole as u64)?;
     file.seek(SeekFrom::Start(whole as u64))?;
     file.write_all(text.as_bytes())
+}
+
+/// What [`new_lines`] finds an append adds.
+#[derive(Debug, PartialEq, Eq)]
+struct NewLines {
+    /// The lines to append, whole.
+    text: String,
+    /// How many samplers the list holds with them.
+    count: usize,
+}
+
+/// The lines of `text` (whole lines) that an append adds to a list of
+/// `had`: those that are not a sampler, and each sampler in neither `had`
+/// nor earlier in `text`.
+fn new_lines(had: Vec<Words>, text: &str) -> NewLines {
+    let mut count = had.len();
+    let mut seen: HashSet<Words> = had.into_iter().collect();
+    let text = text
+        .split_inclusive('\n')
+        .filter(|l| match parse(l) {
+            Some(w) => {
+                let new = seen.insert(w);
+                count += usize::from(new);
+                new
+            }
+            None => true,
+        })
+        .collect();
+    NewLines { text, count }
 }
 
 fn line(w: &Words) -> String {
@@ -323,6 +343,34 @@ mod tests {
         assert_eq!(read, (0..2 * EACH).map(w).collect::<Vec<_>>());
     }
 
+    /// An append keeps the lines that are not samplers and the samplers new
+    /// to the list and to its own text, and counts the list's samplers as
+    /// they are read, a sampler listed twice twice.
+    #[test]
+    fn new_lines_are_the_samplers_listed_nowhere_yet() {
+        let text = format!(
+            "{}\nnot a sampler\n{}\n{}\n{}\n",
+            line(&w(2)),
+            line(&w(3)),
+            line(&w(3)),
+            line(&w(4))
+        );
+        assert_eq!(
+            new_lines(vec![w(1), w(1), w(2)], &text),
+            NewLines {
+                text: format!("not a sampler\n{}\n{}\n", line(&w(3)), line(&w(4))),
+                count: 5
+            }
+        );
+        assert_eq!(
+            new_lines(vec![w(1)], ""),
+            NewLines {
+                text: String::new(),
+                count: 1
+            }
+        );
+    }
+
     /// A sampler another run listed since this one read the list is not
     /// listed again.
     #[test]
@@ -352,24 +400,45 @@ mod tests {
     }
 
     /// A list read while another run appends to it is read once that one
-    /// is done, not refused for its lock.
+    /// is done, not refused for its lock: the read started before the
+    /// append's lines were written returns them all, and not before the
+    /// lock is released.
     #[test]
     fn a_read_waits_for_an_append() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const LINES: u32 = 200;
         let path = scratch("wait");
-        std::fs::write(&path, line(&w(1)) + "\n").unwrap();
+        std::fs::write(&path, line(&w(0)) + "\n").unwrap();
         let mut writer = std::fs::OpenOptions::new()
             .read(true)
             .append(true)
             .open(&path)
             .unwrap();
         writer.lock().unwrap();
+        let read_done = AtomicBool::new(false);
+        let (reading, started) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
-            let reader = s.spawn(|| read_list(&path));
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            assert!(!reader.is_finished(), "the read waits for the lock");
-            writer.write_all((line(&w(2)) + "\n").as_bytes()).unwrap();
+            let reader = s.spawn(|| {
+                reading.send(()).unwrap();
+                let read = read_list(&path);
+                read_done.store(true, Ordering::SeqCst);
+                read
+            });
+            started.recv().unwrap();
+            // Each line its own write: a read the lock does not hold back
+            // returns in the meantime, or misses some of them.
+            for n in 1..=LINES {
+                writer.write_all((line(&w(n)) + "\n").as_bytes()).unwrap();
+            }
+            assert!(
+                !read_done.load(Ordering::SeqCst),
+                "the read returned while the list was locked"
+            );
             writer.unlock().unwrap();
-            assert_eq!(reader.join().unwrap(), [w(1), w(2)]);
+            assert_eq!(
+                reader.join().unwrap(),
+                (0..=LINES).map(w).collect::<Vec<_>>()
+            );
         });
     }
 
