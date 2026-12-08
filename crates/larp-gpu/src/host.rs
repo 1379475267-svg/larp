@@ -11106,9 +11106,13 @@ impl Host {
         static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let now = now_ms();
-        if should_sweep_before_submit(behind, now, SWEPT.load(Ordering::Relaxed))
-            && let Some(_guard) = try_enter_sweep(&SWEEPING)
-        {
+        let last = SWEPT.load(Ordering::Relaxed);
+        let due = if !behind || sweep_settle() {
+            should_sweep_before_submit(behind, now, last)
+        } else {
+            now > last + 1000
+        };
+        if due && let Some(_guard) = try_enter_sweep(&SWEEPING) {
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
