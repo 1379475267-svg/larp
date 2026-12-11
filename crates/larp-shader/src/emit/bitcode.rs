@@ -1754,6 +1754,24 @@ impl Module {
         }
     }
 
+    /// The exits of a finished program: a pixel program's discards moved to
+    /// one exit block ([`Self::unify_pixel_discards`], with
+    /// `defer_discards`), then every return sent to one block
+    /// ([`Self::single_return`], with `single_return`). In that order: the
+    /// first acts only while two or more blocks return, which the second
+    /// ends. Returns the discard calls moved.
+    pub fn join_exits(&mut self, defer_discards: bool, single_return: bool) -> usize {
+        let moved = if defer_discards {
+            self.unify_pixel_discards()
+        } else {
+            0
+        };
+        if single_return {
+            self.single_return();
+        }
+        moved
+    }
+
     pub fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)
@@ -3014,6 +3032,35 @@ mod pixel_discard_tests {
         ));
         assert_eq!(module.blocks[exit].body.len(), 1);
         assert!(!module.write().is_empty());
+    }
+
+    /// Two returning blocks, the first discarding: (module, that block).
+    fn two_returns_one_discarding() -> (Module, usize) {
+        let (mut module, discard) = module_with_discard();
+        let entry = module.new_block();
+        let early = module.new_block();
+        let late = module.new_block();
+        let opcode = module.i32(82);
+        let zero = module.i32(0);
+        let condition = module.cmp(entry, pred::EQ, zero, zero);
+        module.terminate(entry, Term::CondBr(condition, early, late));
+        module.call(early, discard, vec![opcode, condition]);
+        module.terminate(early, Term::Ret);
+        module.terminate(late, Term::Ret);
+        (module, early)
+    }
+
+    #[test]
+    fn discards_are_deferred_where_every_return_is_joined_too() {
+        let (mut module, early) = two_returns_one_discarding();
+        assert_eq!(module.join_exits(true, true), 1);
+        assert!(module.blocks[early].body.is_empty());
+        assert_eq!(reachable_returns(&module).len(), 1);
+        // Control: without the discards' pass only the returns are joined.
+        let (mut plain, early) = two_returns_one_discarding();
+        assert_eq!(plain.join_exits(false, true), 0);
+        assert_eq!(plain.blocks[early].body.len(), 1);
+        assert_eq!(reachable_returns(&plain).len(), 1);
     }
 
     #[test]

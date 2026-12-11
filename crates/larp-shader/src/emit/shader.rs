@@ -930,9 +930,9 @@ impl Shader {
                 }
             }
         }
-        if single_return() {
-            self.m.single_return();
-        }
+        let pixel = self.program_kind().1 == 0;
+        self.m
+            .join_exits(pixel && super::defer_pixel_discards(), single_return());
         let mut resources = None;
         let mut bindings = Vec::new();
         let i32c = |s: &mut Self, v: u32| {
@@ -1230,14 +1230,7 @@ impl Shader {
         let version = self.m.md_node(vec![Some(one), Some(six)]);
         self.m.named_md("dx.version", vec![version]);
         self.m.named_md("dx.valver", vec![version]);
-        // Program kinds: 0 pixel, 1 vertex, 2 geometry, 5 compute, 13 mesh.
-        let (name, kind) = match (self.threads, self.pixel) {
-            _ if self.mesh.is_some() => ("ms", 13u32),
-            _ if self.geometry.is_some() => ("gs", 2),
-            (Some(_), _) => ("cs", 5u32),
-            (None, true) => ("ps", 0),
-            (None, false) => ("vs", 1),
-        };
+        let (name, kind) = self.program_kind();
         let name = self.m.md_str(name);
         let sm = self.m.md_node(vec![Some(name), Some(six), Some(six)]);
         self.m.named_md("dx.shaderModel", vec![sm]);
@@ -1250,9 +1243,6 @@ impl Shader {
         }
         // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
         // the module as the lowering made it, once every loop has one latch.
-        if kind == 0 && super::defer_pixel_discards() {
-            self.m.unify_pixel_discards();
-        }
         self.m.single_latches();
         let bitcode = self.m.write();
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
@@ -1330,6 +1320,18 @@ impl Shader {
         }
         parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);
         container::build(&parts)
+    }
+
+    /// The program's kind as DXIL names and numbers it: 0 pixel, 1 vertex,
+    /// 2 geometry, 5 compute, 13 mesh.
+    fn program_kind(&self) -> (&'static str, u32) {
+        match (self.threads, self.pixel) {
+            _ if self.mesh.is_some() => ("ms", 13),
+            _ if self.geometry.is_some() => ("gs", 2),
+            (Some(_), _) => ("cs", 5),
+            (None, true) => ("ps", 0),
+            (None, false) => ("vs", 1),
+        }
     }
 
     /// The user-data buffer's annotation carries its size, known only now.
