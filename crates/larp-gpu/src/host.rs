@@ -19477,6 +19477,19 @@ pub fn on_alt_enter(switched: fn(bool)) {
 /// The window back as it was, if it is borderless ([`set_borderless`]).
 const WM_APP_WINDOWED: u32 = 0x8000 + 0x4D;
 
+/// What a window-mode message asks of the shown window, now borderless or
+/// not (`borderless`, asked only for such a message): `Some(true)` to
+/// switch, `Some(false)` to stay as it is (it is in the mode asked for
+/// already), `None` for any other message.
+fn mode_switch(message: u32, borderless: impl FnOnce() -> bool) -> Option<bool> {
+    let wants_borderless = match message {
+        WM_APP_BORDERLESS => true,
+        WM_APP_WINDOWED => false,
+        _ => return None,
+    };
+    Some(borderless() != wants_borderless)
+}
+
 /// Makes the shown window borderless over its monitor (`on`) or puts it
 /// back as it was, as Alt+Enter does, on the window's own thread. False if
 /// no window is shown yet.
@@ -19499,14 +19512,12 @@ pub fn set_borderless(on: bool) -> bool {
 }
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
-    if message == WM_APP_BORDERLESS && hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
-        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-            switch_borderless(HWND(hwnd));
-        }
-        return true;
-    }
-    if message == WM_APP_WINDOWED {
-        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if hwnd as usize == SHOWN_IN.load(Ordering::Acquire)
+        && let Some(switch) = mode_switch(message, || {
+            WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        })
+    {
+        if switch {
             switch_borderless(HWND(hwnd));
         }
         return true;
@@ -19750,6 +19761,9 @@ mod alt_enter_tests {
     /// What the callback was last given: 0 nothing, 1 windowed, 2 borderless.
     static GIVEN: AtomicU8 = AtomicU8::new(0);
 
+    /// Held by every test that writes or reads `WINDOWED`.
+    pub(super) static WINDOWED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn record(borderless: bool) {
         GIVEN.store(if borderless { 2 } else { 1 }, Ordering::SeqCst);
     }
@@ -19767,6 +19781,7 @@ mod alt_enter_tests {
     /// switch that could not be made, and nothing is called without one.
     #[test]
     fn the_key_switch_reports_the_resulting_mode() {
+        let _windowed = WINDOWED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let switched: fn(bool) = record;
         // Windowed -> borderless succeeded: `WINDOWED` keeps how it was.
         set_windowed(Some(a_window_before()));
@@ -19827,6 +19842,55 @@ mod presenter_window_proc_tests {
             SHOWN_IN.store(self.prev_shown_in, Ordering::Release);
             RECORDED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
+    }
+
+    /// Each window-mode message switches the window only from the other
+    /// mode; no other message is one (and does not ask for the mode).
+    #[test]
+    fn a_window_mode_message_switches_only_from_the_other_mode() {
+        use super::{WM_APP_BORDERLESS, WM_APP_WINDOWED, mode_switch};
+        assert_eq!(mode_switch(WM_APP_BORDERLESS, || false), Some(true));
+        assert_eq!(mode_switch(WM_APP_BORDERLESS, || true), Some(false));
+        assert_eq!(mode_switch(WM_APP_WINDOWED, || true), Some(true));
+        assert_eq!(mode_switch(WM_APP_WINDOWED, || false), Some(false));
+        let not_asked = || -> bool { panic!("the mode is asked for another message") };
+        assert_eq!(mode_switch(WM_SYSCHAR, not_asked), None);
+        assert_eq!(mode_switch(super::WM_ACTIVATE, not_asked), None);
+    }
+
+    /// The layer's two window-mode messages are its own only in the window it
+    /// shows in: in any other window of the title they are the title's.
+    #[test]
+    fn window_mode_messages_are_taken_in_the_shown_window_only() {
+        let _lock = PRESENTER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _windowed = super::alt_enter_tests::WINDOWED_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = RestoreGuard {
+            prev_handler: on_presenter_message(None),
+            prev_shown_in: SHOWN_IN.load(Ordering::Acquire),
+        };
+        let (shown, other) = (0x6060usize, 0x7070usize as *mut c_void);
+        SHOWN_IN.store(shown, Ordering::Release);
+        assert!(
+            super::WINDOWED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+        for message in [super::WM_APP_BORDERLESS, super::WM_APP_WINDOWED] {
+            assert!(!super::alt_enter(other, message, 0, 0), "{message:#x}");
+        }
+        // Control: in the shown window, already windowed, the message is
+        // taken and changes nothing.
+        assert!(super::alt_enter(
+            shown as *mut c_void,
+            super::WM_APP_WINDOWED,
+            0,
+            0
+        ));
     }
 
     #[test]
