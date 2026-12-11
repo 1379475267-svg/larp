@@ -72,9 +72,10 @@ fn build() -> &'static [u8; 32] {
         hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
         // And whether the host runs waves of 32 (wave64 programs are made
         // for them then), whether AMD BVH atomic fences are active, and the
-        // switches whose default differs under Wine (`LARP_LOOP_EXIT`,
-        // `LARP_JOIN_EDGES`): their names in `SWITCHES` below see only what
-        // the environment says. And the NVIDIA float forms (`LARP_HOST_FLOAT`),
+        // switches whose default depends on the host (`LARP_HEAP_FIRST_LANE`,
+        // `LARP_COHERENT_VIEWS`, `LARP_LOOP_EXIT`, `LARP_JOIN_EDGES`) as this
+        // host takes them: their names in `SWITCHES` below see only what the
+        // environment says. And the NVIDIA float forms (`LARP_HOST_FLOAT`),
         // which are 0 on any other host.
         hash.update(&[
             u8::from(larp_shader::emit::host_uses_wave32()),

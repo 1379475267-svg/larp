@@ -4509,9 +4509,10 @@ pub fn bvh_fences_enabled() -> bool {
 
 /// Whether pixel-shader `heap_handle` calls without `NonUniformResourceIndex`
 /// scalarize non-constant indices with `dx.op.waveReadLaneFirst.i32` before
-/// the view/sampler heap clamp: on by default on Windows AMD GPUs
-/// (`HOST_IS_AMD && !on_wine()`), off on NVIDIA and under Wine (vkd3d-proton),
-/// and overrideable via `LARP_HEAP_FIRST_LANE=0|1`.
+/// the view/sampler heap clamp: on by default on Windows AMD GPUs where
+/// [`super::WINDOWS_AMD_DEFAULTS`] says so (`HOST_IS_AMD && !on_wine()`), off
+/// on NVIDIA and under Wine (vkd3d-proton), and overrideable via
+/// `LARP_HEAP_FIRST_LANE=0|1`.
 ///
 /// Table-backed descriptors come from `dx.op.rawBufferLoad.f32` (a VGPR).
 /// On Windows `amdxc64.dll` (RDNA 2, RDNA 3, and RDNA 4 — #151, #636),
@@ -4521,23 +4522,28 @@ pub fn bvh_fences_enabled() -> bool {
 /// (`0x887A0006`). Limited to pixel shaders (ported from iceboerg00/larp-amd
 /// `5d7f95f`) so compute shaders keep per-lane indices intact.
 pub fn heap_first_lane_enabled() -> bool {
-    heap_first_lane_for(
-        host_is_amd(),
-        super::on_wine(),
-        std::env::var("LARP_HEAP_FIRST_LANE").ok().as_deref(),
-    )
+    // Read once: this runs for every heap handle lowered. The host's vendor
+    // stays live, as the device is made after the first translations.
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| larp_core::switch::asked("LARP_HEAP_FIRST_LANE"));
+    heap_first_lane_default(host_is_amd(), super::on_wine(), asked)
 }
 
+/// [`heap_first_lane_for`] with the AMD Windows defaults this build has
+/// ([`super::WINDOWS_AMD_DEFAULTS`]).
+pub(super) fn heap_first_lane_default(is_amd: bool, on_wine: bool, asked: Option<bool>) -> bool {
+    heap_first_lane_for(super::WINDOWS_AMD_DEFAULTS, is_amd, on_wine, asked)
+}
+
+/// [`heap_first_lane_enabled`]'s rule: as `asked` says, else on an AMD host
+/// outside Wine when the AMD Windows defaults (`defaults`) are on.
 pub(super) fn heap_first_lane_for(
+    defaults: bool,
     is_amd: bool,
     on_wine: bool,
-    override_val: Option<&str>,
+    asked: Option<bool>,
 ) -> bool {
-    match override_val.map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => is_amd && !on_wine,
-    }
+    asked.unwrap_or(defaults && is_amd && !on_wine)
 }
 
 #[cfg(test)]

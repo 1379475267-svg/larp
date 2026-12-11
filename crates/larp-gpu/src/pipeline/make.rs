@@ -2356,8 +2356,9 @@ fn next(worker: usize) -> Arc<Pending> {
 /// Fewer on a PC with less memory ([`default_workers_for`]), and more
 /// while the title is held at its menu ([`hold_workers_for`]): the second
 /// count, of which those past the first leave when the hold ends.
-/// On AMD the default is capped at 8: the driver's compiler (amdxc64)
-/// crashes under parallel load (larp #208). An explicit
+/// On AMD under Windows, with the compiler guard asked for ([`guard_on`]),
+/// the default is capped at 8: the driver's compiler (amdxc64) crashes
+/// under parallel load. An explicit
 /// `LARP_PRELOAD_THREADS` (or `LARP_PRELOAD_CPU`) value still wins:
 /// `low`, `medium`, `high`, `max` or a number.
 fn worker_count() -> (usize, usize) {
@@ -2383,7 +2384,7 @@ fn worker_count() -> (usize, usize) {
         Some(n) => (n, n),
         None => (default, hold_workers_for(logical, ram_gib)),
     };
-    if asked.is_none() && !crate::host::on_wine() && amd_host() {
+    if asked.is_none() && guard_on() && !crate::host::on_wine() && amd_host() {
         workers = workers.min(8);
         while_held = while_held.min(8);
         tracing::info!(
@@ -3101,11 +3102,26 @@ fn is_bad_key(key: &str) -> bool {
     bad_keys(|keys| keys.contains(key))
 }
 
-/// Whether the driver's compiler crashes are caught
-/// (`LARP_COMPILER_GUARD=0`: not).
+/// Whether the driver's compiler crashes are caught (on x86_64 only): when
+/// asked for (`LARP_COMPILER_GUARD=1`), unset as
+/// [`larp_shader::emit::WINDOWS_AMD_DEFAULTS`] says. The crashes are
+/// AMD's Windows driver's (`amdxc64.dll`), with whose other defaults it goes.
 fn guard_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_COMPILER_GUARD").map_or(true, |v| v.trim() != "0"))
+    // The handler tells the driver's faults by the faulting instruction's
+    // address, which it reads on x86_64 only.
+    *ON.get_or_init(|| {
+        guard_for(
+            larp_core::switch::asked("LARP_COMPILER_GUARD"),
+            cfg!(target_arch = "x86_64"),
+        )
+    })
+}
+
+/// [`guard_on`]'s rule: on x86_64 (`x86_64`) as `asked` says, else as
+/// [`larp_shader::emit::WINDOWS_AMD_DEFAULTS`] says; never elsewhere.
+fn guard_for(asked: Option<bool>, x86_64: bool) -> bool {
+    x86_64 && asked.unwrap_or(larp_shader::emit::WINDOWS_AMD_DEFAULTS)
 }
 
 /// Worker threads that can be told apart by the guard, over the run.
@@ -3198,7 +3214,7 @@ fn guard_start() {
         unsafe {
             AddVectoredExceptionHandler(1, Some(compiler_crashed));
         }
-        tracing::info!("the driver's compiler crashing on a worker is caught (LARP_COMPILER_GUARD=0: not)");
+        tracing::info!("the driver's compiler crashing on a worker is caught (LARP_COMPILER_GUARD is on)");
     });
 }
 
@@ -3324,7 +3340,7 @@ fn watch() {
                 crate::host::fail(format_args!(
                     "pipelines: none created in {} s since the driver's compiler crashed, with {} in the making: \
                      the driver is stuck where the crash left it. The pipeline it crashed on is in warm-bad.txt, \
-                     and the next run passes over it (larp #208; LARP_COMPILER_GUARD=0: not caught)",
+                     and the next run passes over it (LARP_COMPILER_GUARD is on)",
                     STUCK_AFTER_CRASH.as_secs(),
                     making_now()
                 ));
@@ -3348,7 +3364,7 @@ fn lost(slot: usize) {
         shaders = ?p.shaders,
         rip = format_args!("{:#x}", FAULT_RIP[slot].load(Ordering::Relaxed)),
         address = format_args!("{:#x}", FAULT_ADDR[slot].load(Ordering::Relaxed)),
-        "the driver's compiler crashed making a pipeline: it is left out, the worker is replaced (larp #208; LARP_COMPILER_GUARD=0: not caught)"
+        "the driver's compiler crashed making a pipeline: it is left out, the worker is replaced (LARP_COMPILER_GUARD is on)"
     );
     // Left out for the rest of this run either way.
     let known = bad_keys(|keys| !keys.insert(p.key.clone()));
@@ -3392,8 +3408,7 @@ fn lost(slot: usize) {
     if caught > MAX_GUARD_REPLACEMENTS {
         crate::host::fail(format_args!(
             "pipelines: the driver's compiler crashed {caught} times in this run; each crash is noted in warm-bad.txt \
-             and a pipeline that crashes it in two runs is left out from then on (larp #208; LARP_COMPILER_GUARD=0: \
-             not caught)"
+             and a pipeline that crashes it in two runs is left out from then on (LARP_COMPILER_GUARD is on)"
         ));
     } else if !spawn_worker() {
         tracing::warn!("no worker to take the place of the one the compiler crashed under");
@@ -4668,6 +4683,31 @@ mod tests {
         // The successor's own guard clears it.
         drop(Making::new(&taken.maker, worker_id(5)));
         assert_eq!(taken.maker.load(Ordering::Acquire), 0);
+    }
+}
+
+#[cfg(test)]
+mod guard_and_glass_tests {
+    use super::{glass_skipped, guard_for};
+
+    /// The guard: on x86_64 only, as the variable says, else as the AMD
+    /// defaults say (off).
+    #[test]
+    fn the_guard_follows_the_variable_else_the_amd_defaults() {
+        assert!(guard_for(Some(true), true));
+        assert!(!guard_for(Some(false), true));
+        assert!(!guard_for(None, true));
+        assert!(!guard_for(Some(true), false));
+    }
+
+    /// The glass prepass: an on word keeps it, an off word leaves it out,
+    /// unset leaves it to where AMD's Windows compiler runs.
+    #[test]
+    fn the_glass_prepass_is_kept_by_an_on_word() {
+        assert!(!glass_skipped(Some(true), || unreachable!()));
+        assert!(glass_skipped(Some(false), || unreachable!()));
+        assert!(glass_skipped(None, || true));
+        assert!(!glass_skipped(None, || false));
     }
 }
 

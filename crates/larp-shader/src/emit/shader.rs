@@ -1387,18 +1387,18 @@ mod tests {
     use super::*;
     use crate::emit::lower::{heap_first_lane_for, with_lane_pairs};
 
-    /// Pure decision table for `LARP_HEAP_FIRST_LANE`: on by default on Windows
-    /// AMD only, off on NVIDIA and under Wine, and explicitly overrideable.
+    /// Pure decision table for `LARP_HEAP_FIRST_LANE`: the rule with the AMD
+    /// Windows defaults off (the table) and on (after it); asked for, as asked.
     #[test]
     fn heap_first_lane_decision_table() {
         let cases = [
             // (is_amd, on_wine, env_override, expected)
-            (true, false, None, true),
+            (true, false, None, false),
             (true, true, None, false),
             (false, false, None, false),
             (false, true, None, false),
-            (true, false, Some(""), true),
-            (true, false, Some("  "), true),
+            (true, false, Some(""), false),
+            (true, false, Some("  "), false),
             (true, false, Some("0"), false),
             (true, false, Some(" 0 "), false),
             (true, true, Some("1"), true),
@@ -1408,10 +1408,37 @@ mod tests {
         ];
         for (is_amd, on_wine, override_val, expected) in cases {
             assert_eq!(
-                heap_first_lane_for(is_amd, on_wine, override_val),
+                heap_first_lane_for(
+                    false,
+                    is_amd,
+                    on_wine,
+                    larp_core::switch::asked_in(
+                        "LARP_HEAP_FIRST_LANE",
+                        override_val.map(std::ffi::OsStr::new)
+                    )
+                ),
                 expected,
                 "is_amd={is_amd} on_wine={on_wine} override={override_val:?}"
             );
+        }
+        // With the AMD Windows defaults on: on for an AMD host outside Wine
+        // only, and still as asked.
+        assert!(heap_first_lane_for(true, true, false, None));
+        assert!(!heap_first_lane_for(true, true, true, None));
+        assert!(!heap_first_lane_for(true, false, false, None));
+        assert!(!heap_first_lane_for(true, true, false, Some(false)));
+        // Read as larp_core reads them: each off word turns an on default
+        // off; an empty or another value keeps it.
+        let on_amd = |v: &str| {
+            let value = Some(std::ffi::OsStr::new(v));
+            let asked = larp_core::switch::asked_in("LARP_HEAP_FIRST_LANE", value);
+            heap_first_lane_for(true, true, false, asked)
+        };
+        for off in ["0", "off", "false", "no", " OFF ", "No\r\n"] {
+            assert!(!on_amd(off), "{off:?}");
+        }
+        for kept in ["", "  ", "2", "maybe"] {
+            assert!(on_amd(kept), "{kept:?}");
         }
     }
 
