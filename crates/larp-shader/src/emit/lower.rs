@@ -4473,9 +4473,9 @@ fn lane_constant_masks(st: &Structured) -> bool {
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Tells the translator whether the host GPU is AMD (`VendorId == 0x1002`),
-/// enabling AMD-only workarounds (such as BVH builder atomic UAV fences)
-/// without affecting NVIDIA GPUs.
+/// Tells the translator whether the host GPU is AMD (as `larp-gpu`'s
+/// `Host::is_amd` decides), enabling AMD-only workarounds (such as BVH
+/// builder atomic UAV fences) without affecting other GPUs.
 pub fn set_host_amd(on: bool) {
     HOST_IS_AMD.store(on, std::sync::atomic::Ordering::Relaxed);
 }

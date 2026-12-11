@@ -3380,16 +3380,19 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        let is_amd = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x1002);
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let is_amd = desc.as_ref().is_some_and(desc_amd);
         larp_shader::emit::set_host_amd(is_amd);
         if is_amd {
             tracing::info!(
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
-                "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected)"
+                "host device: AMD GPU; the shader translator's AMD workarounds apply as listed"
+            );
+        } else if desc.is_some_and(|d| d.VendorId == 0x1002) {
+            tracing::info!(
+                "host device: the adapter reports AMD's vendor id but names another vendor's card (DXVK hides \
+                 it); the AMD workarounds stay off"
             );
         }
         if let Some(programs) = larp_shader::emit::no_live_quads_key() {
@@ -18623,15 +18626,12 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
-    /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]).
+    /// Whether the host GPU adapter is an AMD GPU ([`desc_amd`]).
     pub(crate) fn is_amd(&self) -> bool {
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .is_some_and(|d| {
-                let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
-                amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
-            })
+            .is_some_and(|d| desc_amd(&d))
     }
 
     /// Whether the host device reports a Unified Memory Architecture (APU / integrated GPU).
@@ -20647,16 +20647,54 @@ pub(crate) mod pix_test_support {
 }
 
 /// Whether an adapter with this vendor id and description is AMD's
-/// (`VendorId == 0x1002`). Under Wine, DXVK's DXGI reports an NVIDIA card with
-/// AMD's vendor id unless NVAPI is enabled (`dxgi.hideNvidiaGpu`); the
-/// description keeps the card's name, so such a card is not taken for AMD.
+/// (`VendorId == 0x1002`). Under Wine, DXVK's DXGI reports a card it hides
+/// with AMD's vendor id: an NVIDIA card unless NVAPI is enabled
+/// (`dxgi.hideNvidiaGpu`), an Intel card when asked or when XeSS is loaded
+/// (`dxgi.hideIntelGpu`). The description keeps the card's name, so such a
+/// card is not taken for AMD.
 fn amd_adapter(vendor: u32, description: &str) -> bool {
-    vendor == 0x1002 && !description.to_ascii_uppercase().contains("NVIDIA")
+    let name = description.to_ascii_uppercase();
+    vendor == 0x1002 && !name.contains("NVIDIA") && !name.contains("INTEL")
+}
+
+/// Whether the adapter `desc` describes is AMD's ([`amd_adapter`]): the
+/// answer [`Host::is_amd`] gives and the shader translator is told.
+fn desc_amd(desc: &DXGI_ADAPTER_DESC1) -> bool {
+    let end = desc
+        .Description
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(desc.Description.len());
+    amd_adapter(
+        desc.VendorId,
+        &String::from_utf16_lossy(&desc.Description[..end]),
+    )
 }
 
 #[cfg(test)]
 mod amd_adapter_tests {
-    use super::amd_adapter;
+    use super::{amd_adapter, desc_amd};
+    use windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1;
+
+    fn desc(vendor: u32, name: &str) -> DXGI_ADAPTER_DESC1 {
+        let mut desc = DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            ..Default::default()
+        };
+        for (slot, unit) in desc.Description.iter_mut().zip(name.encode_utf16()) {
+            *slot = unit;
+        }
+        desc
+    }
+
+    #[test]
+    fn an_adapter_with_amds_id_and_an_nvidia_name_is_not_amd() {
+        assert!(desc_amd(&desc(0x1002, "AMD Radeon RX 7900 XTX")));
+        assert!(!desc_amd(&desc(0x1002, "NVIDIA GeForce RTX 3080")));
+        assert!(!desc_amd(&desc(0x10de, "NVIDIA GeForce RTX 3080")));
+        // The name ends at its first NUL; what follows it is not read.
+        assert!(desc_amd(&desc(0x1002, "AMD Radeon RX 6800\0NVIDIA")));
+    }
 
     #[test]
     fn an_amd_card_is_amd() {
@@ -20667,6 +20705,12 @@ mod amd_adapter_tests {
     fn an_nvidia_card_dxvk_reports_with_amds_vendor_id_is_not_amd() {
         assert!(!amd_adapter(0x1002, "NVIDIA GeForce GTX 1080 Ti"));
         assert!(!amd_adapter(0x1002, "NVIDIA GeForce RTX 4070"));
+    }
+
+    #[test]
+    fn an_intel_card_dxvk_reports_with_amds_vendor_id_is_not_amd() {
+        assert!(!amd_adapter(0x1002, "Intel(R) Arc(TM) A770 Graphics"));
+        assert!(!amd_adapter(0x1002, "Intel(R) UHD Graphics 770"));
     }
 
     #[test]
