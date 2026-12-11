@@ -2710,14 +2710,15 @@ fn worker_count() -> (usize, usize) {
         Some(n) => (n, n),
         None => (default, hold_workers_for(logical, ram_gib)),
     };
-    if asked.is_none() && guard_on() && !crate::host::on_wine() && amd_host() {
+    if asked.is_none() && guard_on() && !crate::host::on_wine() && amd_host() && while_held > 8 {
         workers = workers.min(8);
         while_held = while_held.min(8);
         tracing::info!(
             workers,
             while_held,
             logical,
-            "host pipeline workers: AMD default capped at 8 (amdxc64 compiler crashes, larp #208; LARP_PRELOAD_THREADS wins)"
+            "host pipeline workers: AMD default capped at 8 (amdxc64 compiler crashes, larp #208; a count from \
+             LARP_PRELOAD_THREADS or the settings file's preload_threads wins)"
         );
     }
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
