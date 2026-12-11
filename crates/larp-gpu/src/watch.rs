@@ -584,40 +584,72 @@ fn adaptive_hot_ms(frame_ms: f64) -> f64 {
     (frame_ms * 1.75).clamp(20.0, 200.0)
 }
 
+#[derive(Debug, PartialEq)]
 enum HotPolicy {
     Off,
+    /// Never zero and at most 10 s ([`given_hot`] makes it).
     Fixed(std::time::Duration),
     Adaptive,
+}
+
+/// The policy `LARP_GUARD_HOT=<text>` asks for: `0` (or a time that rounds
+/// to no nanoseconds) is off, a positive number of milliseconds is that
+/// fixed time, capped at 10 s. `None` for any other text, negative, infinite
+/// and not-a-number values included, so that it keeps the default.
+fn given_hot(text: &str) -> Option<HotPolicy> {
+    let ms = text
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)?;
+    let keep = std::time::Duration::from_secs_f64(ms.min(10_000.0) / 1000.0);
+    Some(if keep.is_zero() {
+        HotPolicy::Off
+    } else {
+        HotPolicy::Fixed(keep)
+    })
+}
+
+/// The policy for `LARP_GUARD_HOT`'s value `text`: [`given_hot`]'s, else
+/// adaptive under Wine and off elsewhere.
+fn hot_policy_for(text: Option<&str>, wine: bool) -> HotPolicy {
+    match text.and_then(given_hot) {
+        Some(policy) => policy,
+        None if wine => HotPolicy::Adaptive,
+        None => HotPolicy::Off,
+    }
 }
 
 fn hot_policy() -> &'static HotPolicy {
     static POLICY: OnceLock<HotPolicy> = OnceLock::new();
     POLICY.get_or_init(|| {
-        let given = std::env::var("LARP_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
-        match given {
-            Some(ms) if ms > 0.0 && ms.is_finite() => {
-                let keep = std::time::Duration::from_secs_f64(ms.min(10_000.0) / 1000.0);
-                tracing::info!(ms = keep.as_secs_f64() * 1000.0, "guards: hot blocks rest unguarded");
-                HotPolicy::Fixed(keep)
-            }
-            Some(_) => {
-                tracing::info!(ms = 0.0, "guards: hot blocks rest unguarded");
-                HotPolicy::Off
-            }
-            None if crate::host::on_wine() => {
-                tracing::info!(
-                    adaptive = true,
-                    min_ms = 20.0,
-                    max_ms = 200.0,
-                    "guards: hot blocks rest unguarded adaptively by frame time under Wine"
-                );
-                HotPolicy::Adaptive
-            }
-            None => {
-                tracing::info!(ms = 0.0, "guards: hot blocks rest unguarded");
-                HotPolicy::Off
-            }
+        let text = std::env::var("LARP_GUARD_HOT").ok();
+        let policy = hot_policy_for(text.as_deref(), crate::host::on_wine());
+        if let Some(text) = text
+            .as_deref()
+            .filter(|t| !t.trim().is_empty() && given_hot(t).is_none())
+        {
+            tracing::warn!(
+                "LARP_GUARD_HOT: {text:?} is not 0 or a positive number of milliseconds, its \
+                 default is kept"
+            );
         }
+        match &policy {
+            HotPolicy::Off => tracing::info!(ms = 0.0, "guards: hot blocks rest unguarded"),
+            HotPolicy::Fixed(keep) => {
+                tracing::info!(
+                    ms = keep.as_secs_f64() * 1000.0,
+                    "guards: hot blocks rest unguarded"
+                )
+            }
+            HotPolicy::Adaptive => tracing::info!(
+                adaptive = true,
+                min_ms = 20.0,
+                max_ms = 200.0,
+                "guards: hot blocks rest unguarded adaptively by frame time under Wine"
+            ),
+        }
+        policy
     })
 }
 
@@ -629,8 +661,11 @@ fn hot() -> Option<std::time::Duration> {
         HotPolicy::Off => None,
         HotPolicy::Fixed(d) => Some(*d),
         HotPolicy::Adaptive => {
-            let frame_ms = RECENT_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
-            Some(std::time::Duration::from_secs_f64(adaptive_hot_ms(frame_ms) / 1000.0))
+            let frame_ms =
+                RECENT_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
+            Some(std::time::Duration::from_secs_f64(
+                adaptive_hot_ms(frame_ms) / 1000.0,
+            ))
         }
     }
 }
@@ -2239,6 +2274,52 @@ mod adaptive_hot_tests {
         assert!((super::adaptive_hot_ms(33.3) - 58.275).abs() < 1e-6);
         assert!((super::adaptive_hot_ms(65.0) - 113.75).abs() < 1e-6);
         assert!((super::adaptive_hot_ms(150.0) - 200.0).abs() < 1e-6);
+    }
+
+    /// Negative, infinite and not-a-number values keep the default, as any
+    /// other text that is not a number does; `0` and a positive value apply.
+    #[test]
+    fn invalid_hot_values_keep_the_default() {
+        use super::{HotPolicy, hot_policy_for};
+        use std::time::Duration;
+        let mut wrong = Vec::new();
+        for text in [
+            "NaN", "nan", "NAN", "inf", "-inf", "infinity", "1e400", "-1e400", "-1", "-0.5",
+            "fast", "",
+        ] {
+            for (wine, default) in [(true, HotPolicy::Adaptive), (false, HotPolicy::Off)] {
+                let policy = hot_policy_for(Some(text), wine);
+                if policy != default {
+                    wrong.push((text, wine, policy));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "not the default (text, wine, policy): {wrong:?}"
+        );
+        assert_eq!(hot_policy_for(None, true), HotPolicy::Adaptive);
+        assert_eq!(hot_policy_for(None, false), HotPolicy::Off);
+        assert_eq!(hot_policy_for(Some("0"), true), HotPolicy::Off);
+        assert_eq!(hot_policy_for(Some("-0"), true), HotPolicy::Off);
+        assert_eq!(hot_policy_for(Some("0.0"), true), HotPolicy::Off);
+        assert_eq!(hot_policy_for(Some("1e-7"), true), HotPolicy::Off);
+        assert_eq!(
+            hot_policy_for(Some("+500"), true),
+            HotPolicy::Fixed(Duration::from_millis(500))
+        );
+        assert_eq!(
+            hot_policy_for(Some(" 500 "), true),
+            HotPolicy::Fixed(Duration::from_millis(500))
+        );
+        assert_eq!(
+            hot_policy_for(Some("250"), false),
+            HotPolicy::Fixed(Duration::from_millis(250))
+        );
+        assert_eq!(
+            hot_policy_for(Some("1e9"), true),
+            HotPolicy::Fixed(Duration::from_secs(10))
+        );
     }
 }
 
