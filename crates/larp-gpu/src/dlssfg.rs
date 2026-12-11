@@ -1538,19 +1538,20 @@ pub(crate) fn graphics_submitted(host: &Host, n_lists: usize) {
     }
     MIDFRAME_TARGET.store(0, Release);
     if let Some((_, shown)) = p.waiting.pop_front() {
-        p.anchor = None;
+        p.let_go_of_anchor();
         let before = p.sent;
         p.show(host, shown);
         if p.sent > before {
             p.mid.push_observe(p.sent, false, true);
         }
         drop(presenting);
-        WAITING.notify_one();
+        wake_pacer();
     }
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
-// used by whoever holds the lock) and plain values.
+// used by whoever holds the lock), an event handle (usable from any thread),
+// and plain values.
 unsafe impl Send for Presenting {}
 // SAFETY: two integers that name NGX objects, used under `crate::dlss::lock`.
 unsafe impl Send for NgxFeature {}
@@ -1802,11 +1803,21 @@ impl Presenting {
         PRESENTED.fetch_add(1, Relaxed);
     }
 
+    /// Stops waiting for the first generated picture to be made, if the pacer
+    /// still does ([`Self::anchor`]): that picture was presented with the
+    /// title's and is counted as shown now ([`ShownMeter`]; [`Self::show`]
+    /// leaves it to the anchor). The anchor is `Some` exactly while that
+    /// picture is not counted yet; the pacer, which saw the wait end, counts
+    /// it itself ([`ShownMeter::anchored`]).
+    fn let_go_of_anchor(&mut self) {
+        let_go_of(&mut self.anchor, &mut self.meter, Instant::now());
+    }
+
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
     fn catch_up(&mut self, host: &Host) {
         MIDFRAME_TARGET.store(0, Release);
-        self.anchor = None;
+        self.let_go_of_anchor();
         let waiting = std::mem::take(&mut self.waiting);
         for (_, shown) in waiting {
             match shown {
@@ -1828,13 +1839,21 @@ impl Presenting {
         if unsafe { self.fence.GetCompletedValue() } >= self.sent {
             return;
         }
+        let until = Instant::now() + Duration::from_secs(2);
+        // The event may still be signalled by a completion an earlier wait
+        // gave up on: cleared first, and the fence read again after the wait
+        // (the loop below), so a stale signal never ends this wait early.
         // SAFETY: our fence and event; wait at most 2 seconds.
-        if !self.event.is_invalid() && unsafe { self.fence.SetEventOnCompletion(self.sent, self.event) }.is_ok() {
+        if !self.event.is_invalid()
+            && unsafe {
+                let _ = ResetEvent(self.event);
+                self.fence.SetEventOnCompletion(self.sent, self.event)
+            }
+            .is_ok()
+        {
             // SAFETY: live event handle with finite timeout.
             unsafe { WaitForSingleObject(self.event, 2000) };
-            return;
         }
-        let until = Instant::now() + Duration::from_secs(2);
         // SAFETY: our fence.
         while unsafe { self.fence.GetCompletedValue() } < self.sent && Instant::now() < until {
             std::thread::sleep(Duration::from_micros(200));
@@ -2743,8 +2762,10 @@ pub(crate) fn present(
             MIDFRAME_TARGET.store(0, Release);
         }
     }
-    // The steps start when the card has made that picture (`pacer`).
-    p.anchor = pace_from_made().then_some((p.sent, now));
+    // The steps start when the card has made that picture (`pacer`), if
+    // one was presented.
+    p.let_go_of_anchor();
+    p.anchor = (pace_from_made() && p.sent > before).then_some((p.sent, now));
     let step = p.interval / (each + 1);
     for k in 1..each {
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
@@ -2764,7 +2785,7 @@ pub(crate) fn before_resize() {
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
-    p.anchor = None;
+    p.let_go_of_anchor();
     p.anew = true;
     p.earlier = None;
     p.wait();
@@ -2787,6 +2808,65 @@ fn pacer_wait_ms(remaining: Duration) -> Option<u32> {
         None
     } else {
         Some(ms.min(250) as u32)
+    }
+}
+
+/// [`Presenting::let_go_of_anchor`] on its parts: the picture an `anchor`
+/// waits for is counted once, as shown `now`; none without an anchor.
+fn let_go_of(anchor: &mut Option<(u64, Instant)>, meter: &mut ShownMeter, now: Instant) {
+    if anchor.take().is_some() {
+        meter.shown(Shown::Generated(0), 0, now);
+    }
+}
+
+/// How [`pacer`] waits, `took` into a wait for the first generated picture
+/// capped at `most`.
+#[derive(Debug, PartialEq, Eq)]
+enum AnchorWait {
+    /// On the fence's event `fence` and the wake event `wake`, at most `ms`
+    /// milliseconds (on the condvar if the fence cannot be armed).
+    Event {
+        ms: u32,
+        fence: HANDLE,
+        wake: HANDLE,
+    },
+    /// On the fence by polling, until `most` (under a millisecond is left),
+    /// and on the wake event `wake`.
+    Spin { wake: HANDLE },
+    /// On the condvar ([`anchor_poll`]; Windows rounds its timeout up to a
+    /// whole millisecond).
+    Poll,
+}
+
+/// [`AnchorWait`] for a wait `took` into its cap `most`: on the `events`
+/// (the fence's and the wake event, where both were made) while the cap is
+/// ahead and the midframe pacer times no completions (`observing`), polling
+/// the fence for a last fraction of a millisecond, and on the condvar
+/// otherwise.
+fn anchor_wait(
+    took: Duration,
+    most: Duration,
+    observing: bool,
+    events: Option<(HANDLE, HANDLE)>,
+) -> AnchorWait {
+    let Some((fence, wake)) = events.filter(|_| took < most && !observing) else {
+        return AnchorWait::Poll;
+    };
+    match pacer_wait_ms(most - took) {
+        Some(ms) => AnchorWait::Event { ms, fence, wake },
+        None => AnchorWait::Spin { wake },
+    }
+}
+
+/// How long [`pacer`] sleeps before it looks at the first generated picture
+/// again when no fence event can wake it: the time left under `most`, at
+/// most half a millisecond, and half a millisecond once `most` has passed
+/// (a wait armed for the midframe pacer goes on past it).
+fn anchor_poll(most: Duration, took: Duration) -> Duration {
+    let half_ms = Duration::from_micros(500);
+    match most.checked_sub(took) {
+        Some(left) if !left.is_zero() => left.min(half_ms),
+        _ => half_ms,
     }
 }
 
@@ -2935,6 +3015,55 @@ fn percentile(v: &mut [u32], share: f64) -> f64 {
 
 #[cfg(test)]
 #[test]
+fn a_picture_let_go_of_is_counted_once() {
+    let t = Instant::now();
+    let mut meter = ShownMeter::new();
+    meter.shown(Shown::Kept, 0, t);
+    let mut anchor = Some((1, t));
+    let_go_of(&mut anchor, &mut meter, t + Duration::from_millis(5));
+    assert_eq!((anchor, meter.into_generated.len()), (None, 1));
+    // No anchor: nothing to count.
+    let_go_of(&mut anchor, &mut meter, t + Duration::from_millis(9));
+    assert_eq!(meter.into_generated.len(), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn the_anchor_wait_is_on_the_events_only_while_the_cap_is_ahead_and_nothing_is_timed() {
+    let ms = Duration::from_millis;
+    let us = Duration::from_micros;
+    let (fence, wake) = (HANDLE(1 as *mut c_void), HANDLE(2 as *mut c_void));
+    let events = Some((fence, wake));
+    assert_eq!(
+        anchor_wait(ms(1), ms(10), false, events),
+        AnchorWait::Event { ms: 9, fence, wake }
+    );
+    assert_eq!(
+        anchor_wait(us(9_500), ms(10), false, events),
+        AnchorWait::Spin { wake }
+    );
+    // Past the cap (a midframe-armed wait), while the midframe pacer times
+    // completions, or without events: the condvar.
+    assert_eq!(anchor_wait(ms(10), ms(10), false, events), AnchorWait::Poll);
+    assert_eq!(anchor_wait(ms(12), ms(10), false, events), AnchorWait::Poll);
+    assert_eq!(anchor_wait(ms(1), ms(10), true, events), AnchorWait::Poll);
+    assert_eq!(anchor_wait(ms(1), ms(10), false, None), AnchorWait::Poll);
+}
+
+#[cfg(test)]
+#[test]
+fn the_anchor_poll_never_underflows_or_spins() {
+    let ms = Duration::from_millis;
+    let us = Duration::from_micros;
+    assert_eq!(anchor_poll(ms(10), ms(1)), us(500));
+    assert_eq!(anchor_poll(ms(10), us(9_800)), us(200));
+    // At and past the cap (a midframe-armed wait): a real sleep, no panic.
+    assert_eq!(anchor_poll(ms(10), ms(10)), us(500));
+    assert_eq!(anchor_poll(ms(10), ms(12)), us(500));
+}
+
+#[cfg(test)]
+#[test]
 fn shown_meter_tells_uneven_pacing_from_even() {
     let t = Instant::now();
     let ms = |n: u64| Duration::from_millis(n);
@@ -3044,51 +3173,61 @@ fn pacer() {
                 } else {
                     anchor_deadlines(&mut p.waiting, since, took.min(most));
                 }
-            } else if took < most
-                && let (Some(fe), Some(we)) = (fence_event, wake_event) {
-                let remaining = most - took;
-                let fence = p.fence.clone();
-                if let Some(wait_ms) = pacer_wait_ms(remaining) {
-                    // SAFETY: live fence and event handles; reset any stale signal and drop lock before blocking.
-                    let armed = unsafe {
-                        let _ = ResetEvent(fe);
-                        fence.SetEventOnCompletion(value, fe)
-                    }
-                    .is_ok();
-                    if armed {
-                        drop(presenting);
-                        let handles = [fe, we];
-                        // SAFETY: valid event handles with finite wait.
-                        unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
-                        presenting = held(&PRESENTING);
-                        continue;
-                    }
-                    presenting = WAITING
-                        .wait_timeout(presenting, remaining.min(Duration::from_micros(500)))
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
-                    continue;
-                }
-                // Sub-millisecond remainder (< 1 ms): avoid forcing a >= 1 ms blocking wait
-                // past `most`; poll with a zero-timeout wake check + bounded cooperative yield.
-                let deadline = since + most;
-                drop(presenting);
-                while Instant::now() < deadline {
-                    // SAFETY: our fence and live wake event handle; 0 ms timeout never blocks.
-                    if unsafe { fence.GetCompletedValue() } >= value
-                        || unsafe { WaitForSingleObject(we, 0) } == WAIT_OBJECT_0
-                    {
-                        break;
-                    }
-                    std::thread::yield_now();
-                }
-                presenting = held(&PRESENTING);
-                continue;
             } else {
-                presenting = WAITING
-                    .wait_timeout(presenting, (most - took).min(Duration::from_micros(500)))
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
+                // Not on the events while the midframe pacer times completions
+                // it observes (`Midframe::drain_completed`, at the top of this
+                // loop): it looks at every condvar timeout then.
+                let observing = midframe_on() && !p.mid.observe.is_empty();
+                match anchor_wait(took, most, observing, fence_event.zip(wake_event)) {
+                    AnchorWait::Event {
+                        ms: wait_ms,
+                        fence: fe,
+                        wake: we,
+                    } => {
+                        let fence = p.fence.clone();
+                        // SAFETY: live fence and event handles; reset any stale signal and drop lock before blocking.
+                        let armed = unsafe {
+                            let _ = ResetEvent(fe);
+                            fence.SetEventOnCompletion(value, fe)
+                        }
+                        .is_ok();
+                        if armed {
+                            drop(presenting);
+                            let handles = [fe, we];
+                            // SAFETY: valid event handles with finite wait.
+                            unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
+                            presenting = held(&PRESENTING);
+                        } else {
+                            presenting = WAITING
+                                .wait_timeout(presenting, anchor_poll(most, took))
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                        }
+                    }
+                    AnchorWait::Spin { wake: we } => {
+                        // Sub-millisecond remainder (< 1 ms): avoid forcing a >= 1 ms blocking wait
+                        // past `most`; poll with a zero-timeout wake check + bounded cooperative yield.
+                        let fence = p.fence.clone();
+                        let deadline = since + most;
+                        drop(presenting);
+                        while Instant::now() < deadline {
+                            // SAFETY: our fence and live wake event handle; 0 ms timeout never blocks.
+                            if unsafe { fence.GetCompletedValue() } >= value
+                                || unsafe { WaitForSingleObject(we, 0) } == WAIT_OBJECT_0
+                            {
+                                break;
+                            }
+                            std::thread::yield_now();
+                        }
+                        presenting = held(&PRESENTING);
+                    }
+                    AnchorWait::Poll => {
+                        presenting = WAITING
+                            .wait_timeout(presenting, anchor_poll(most, took))
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                    }
+                }
                 continue;
             }
         }
