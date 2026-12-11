@@ -15254,31 +15254,98 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
-/// The swap chain's back buffers: `LARP_SWAP_BUFFERS` (`2..=4`), Streamline's
-/// count when active, `3` by default on Wine UMA hosts when frame generation is
-/// active/asked (avoiding backbuffer acquisition stalls), else `2`.
+/// The swap chain's back buffers: Streamline's count when it owns the swap
+/// chain, else [`swap_buffers`] of `LARP_SWAP_BUFFERS` and of frame
+/// generation as the settings ask for it (`settings.ini`, the menu or
+/// `LARP_FRAME_GENERATION`) or run it.
 fn buffers() -> u32 {
     if crate::slfg::ready() {
         return crate::slfg::buffers();
     }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
-        std::env::var("LARP_SWAP_BUFFERS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .map(|n| n.clamp(2, 4))
+        let asked = asked_buffers(std::env::var("LARP_SWAP_BUFFERS").ok().as_deref());
+        let (least, most) = (SWAP_BUFFERS.start(), SWAP_BUFFERS.end());
+        match &asked {
+            AskedBuffers::OutOfRange(n) => tracing::warn!(
+                "LARP_SWAP_BUFFERS: {n} is outside {least} to {most}, {} back buffers are used",
+                asked.count().unwrap_or(BUFFERS)
+            ),
+            AskedBuffers::NotANumber(text) => tracing::warn!(
+                "LARP_SWAP_BUFFERS: {text:?} is not a number of back buffers from {least} to {most}, \
+                 ignored"
+            ),
+            AskedBuffers::Unset | AskedBuffers::Count(_) => {}
+        }
+        asked.count()
     });
-    if let Some(n) = asked {
-        return n;
+    swap_buffers(
+        asked,
+        on_wine() && is_uma_if_ready(),
+        frame_generation_wanted(),
+    )
+}
+
+/// Whether frame generation runs or the settings ask for it.
+fn frame_generation_wanted() -> bool {
+    generation_wanted(
+        crate::dlssfg::generated_each(),
+        crate::dlssfg::asked_count(),
+    )
+}
+
+/// Whether frame generation counts for the back buffers: `running` frames
+/// generated to each of the title's now, `asked` asked for by the settings.
+fn generation_wanted(running: u32, asked: u32) -> bool {
+    running > 0 || asked > 0
+}
+
+/// The back buffers for a swap chain larp owns: the count `LARP_SWAP_BUFFERS`
+/// asked for, else 3 on a Wine UMA host with frame generation
+/// ([`frame_generation_wanted`]), which avoids waits to acquire a back buffer
+/// there, else 2.
+fn swap_buffers(asked: Option<u32>, wine_uma: bool, generating: bool) -> u32 {
+    asked.unwrap_or(if wine_uma && generating { 3 } else { BUFFERS })
+}
+
+/// The back buffers `LARP_SWAP_BUFFERS` can ask for.
+const SWAP_BUFFERS: std::ops::RangeInclusive<u32> = 2..=4;
+
+/// What `LARP_SWAP_BUFFERS` says ([`asked_buffers`]).
+#[derive(Debug, PartialEq)]
+enum AskedBuffers {
+    /// Unset or empty.
+    Unset,
+    /// A count in [`SWAP_BUFFERS`].
+    Count(u32),
+    /// A number outside [`SWAP_BUFFERS`]: the nearest count in it is used.
+    OutOfRange(u32),
+    /// Text that is no number: ignored.
+    NotANumber(String),
+}
+
+impl AskedBuffers {
+    /// The back buffers to make, if the variable gives a count.
+    fn count(&self) -> Option<u32> {
+        match *self {
+            AskedBuffers::Count(n) => Some(n),
+            AskedBuffers::OutOfRange(n) => {
+                Some(n.clamp(*SWAP_BUFFERS.start(), *SWAP_BUFFERS.end()))
+            }
+            AskedBuffers::Unset | AskedBuffers::NotANumber(_) => None,
+        }
     }
-    if on_wine()
-        && is_uma_if_ready()
-        && (crate::dlssfg::generated_each() > 0
-            || std::env::var("LARP_FRAME_GENERATION").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "off"))
-    {
-        3
-    } else {
-        BUFFERS
+}
+
+/// What the `LARP_SWAP_BUFFERS` value `text` says.
+fn asked_buffers(text: Option<&str>) -> AskedBuffers {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return AskedBuffers::Unset;
+    };
+    match text.parse::<u32>() {
+        Ok(n) if SWAP_BUFFERS.contains(&n) => AskedBuffers::Count(n),
+        Ok(n) => AskedBuffers::OutOfRange(n),
+        Err(_) => AskedBuffers::NotANumber(text.to_owned()),
     }
 }
 
@@ -18091,10 +18158,11 @@ impl Host {
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
+            let count = buffers();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
+                    .ResizeBuffers(count, width, height, format, swap_chain_flags())
             };
             match resized {
                 Ok(()) => {
@@ -18108,6 +18176,7 @@ impl Host {
                         width,
                         height,
                         format = format.0,
+                        buffers = count,
                         frame,
                         "swap chain: buffers made again for another size or format"
                     );
@@ -18415,6 +18484,7 @@ impl Host {
                 width,
                 height,
                 format = format.0,
+                buffers = desc.BufferCount,
                 tearing = TEARING.load(Ordering::Relaxed),
                 "swap chain: presenting to a window"
             );
@@ -20669,6 +20739,68 @@ fn desc_amd(desc: &DXGI_ADAPTER_DESC1) -> bool {
         desc.VendorId,
         &String::from_utf16_lossy(&desc.Description[..end]),
     )
+}
+
+#[cfg(test)]
+mod swap_buffer_tests {
+    use super::{asked_buffers, frame_generation_wanted, generation_wanted, swap_buffers};
+
+    /// Frame generation turned on in the settings (`settings.ini` or the
+    /// menu), with no `LARP_FRAME_GENERATION` in the environment, counts
+    /// before its first generated picture; turned off, it does not. No
+    /// other test in this crate asks for frame generation or reads what was
+    /// asked; this one puts back what it found.
+    #[test]
+    fn frame_generation_counts_as_the_settings_ask_for_it() {
+        assert_eq!(crate::dlssfg::generated_each(), 0);
+        let before = crate::dlssfg::asked_count();
+        crate::dlssfg::ask(1);
+        let asked = frame_generation_wanted();
+        crate::dlssfg::ask(0);
+        let not_asked = frame_generation_wanted();
+        crate::dlssfg::ask(before);
+        assert!(asked);
+        assert!(!not_asked);
+    }
+
+    #[test]
+    fn frame_generation_counts_while_it_runs_or_is_asked_for() {
+        assert!(generation_wanted(1, 0));
+        assert!(generation_wanted(0, 1));
+        assert!(generation_wanted(2, 2));
+        assert!(!generation_wanted(0, 0));
+    }
+
+    #[test]
+    fn three_back_buffers_on_a_wine_uma_host_with_frame_generation() {
+        assert_eq!(swap_buffers(None, true, true), 3);
+        assert_eq!(swap_buffers(None, true, false), 2);
+        assert_eq!(swap_buffers(None, false, true), 2);
+        assert_eq!(swap_buffers(Some(4), false, false), 4);
+        assert_eq!(swap_buffers(Some(2), true, true), 2);
+    }
+
+    #[test]
+    fn swap_buffer_counts_out_of_range_or_unread_are_told_apart() {
+        use super::AskedBuffers::{Count, NotANumber, OutOfRange, Unset};
+        assert_eq!(asked_buffers(None), Unset);
+        assert_eq!(asked_buffers(Some(" ")), Unset);
+        assert_eq!(asked_buffers(Some(" 3 ")), Count(3));
+        assert_eq!(asked_buffers(Some("2")), Count(2));
+        assert_eq!(asked_buffers(Some("4")), Count(4));
+        for (text, asked, used) in [("0", 0, 2), ("1", 1, 2), ("9", 9, 4)] {
+            assert_eq!(asked_buffers(Some(text)), OutOfRange(asked));
+            assert_eq!(asked_buffers(Some(text)).count(), Some(used));
+        }
+        assert_eq!(asked_buffers(Some("three")), NotANumber("three".to_owned()));
+        assert_eq!(asked_buffers(Some("three")).count(), None);
+        assert_eq!(
+            asked_buffers(Some("99999999999")),
+            NotANumber("99999999999".to_owned())
+        );
+        assert_eq!(Count(3).count(), Some(3));
+        assert_eq!(Unset.count(), None);
+    }
 }
 
 #[cfg(test)]
