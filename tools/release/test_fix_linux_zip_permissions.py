@@ -71,6 +71,24 @@ class LinuxZipPermissionsTests(unittest.TestCase):
                 self.assertEqual(archive.read("Larp/tools/release.sh"), b"#!/usr/bin/env bash\n")
                 self.assertEqual(archive.comment, b"release archive comment")
 
+    def test_fix_ignores_directory_with_sh_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+            with zipfile.ZipFile(path, "a") as archive:
+                folder = zipfile.ZipInfo("Larp/linux/folder.sh/")
+                folder.create_system = 3
+                folder.external_attr = (stat.S_IFDIR | 0o755) << 16 | 0x10
+                archive.writestr(folder, b"")
+
+            self.assertEqual(fix_archive(path), 2)
+            self.assertEqual(check_archive(path), [])
+            with zipfile.ZipFile(path) as archive:
+                folder = archive.getinfo("Larp/linux/folder.sh/")
+                self.assertTrue(folder.is_dir())
+                self.assertEqual(folder.create_system, 3)
+                self.assertEqual(stat.S_IFMT(folder.external_attr >> 16), stat.S_IFDIR)
+
     def test_fix_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release.zip"

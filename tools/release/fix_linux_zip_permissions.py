@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 
 def _is_linux_shell_script(name: str) -> bool:
     path = PurePosixPath(name)
-    return path.suffix == ".sh" and "linux" in path.parts
+    return not name.endswith("/") and path.suffix == ".sh" and "linux" in path.parts
 
 
 def check_archive(archive: Path) -> list[str]:
