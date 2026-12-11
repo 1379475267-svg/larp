@@ -28,9 +28,7 @@
 //! own: it creates each of its few thousand before its world. They are the
 //! slowest to make again from a blob, a thread that dispatches with one not
 //! made makes it itself, and a dispatch dropped meanwhile loses what later
-//! passes and frames read ([`Pending::lasting`]). With `LARP_DEFER_CACHED_COMPUTE=1`
-//! and a supported title watchdog, an existing cached compute pipeline is
-//! loaded on first dispatch. Newly compiled compute pipelines stay resident.
+//! passes and frames read ([`Pending::lasting`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -187,17 +185,11 @@ impl Pending {
         // and released again, 102,687 in 43 to 47 s of the menu's hold
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
-        // Only defer a cached compute pipeline when dispatch is guaranteed to wait.
-        // The heartbeat may not yet be installed when the first warm-up workers start.
-        static DEFER_COMPUTE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-            std::env::var("LARP_DEFER_CACHED_COMPUTE").as_deref() == Ok("1")
-        });
         // In resident mode an existing blob must still become a live D3D12
         // object during warmup, including for a quad-mask variant. Graphics
         // pipelines that draws asked for in earlier runs (`drawn-pipelines.txt`)
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
-        let defer_compute = compute && *DEFER_COMPUTE && HEARTBEAT.load(Ordering::Relaxed) != 0 && waits_for_all();
         let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
         // Loading draw history for the first time can publish a commit pause.
         let commit_low = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
@@ -212,9 +204,7 @@ impl Pending {
         // is made and kept too, as if a draw had asked for it, under the same
         // commit guard as the drawn ones and the quad mask variants.
         let world = !compute && kept_under_commit_guard(self.world.load(Ordering::Relaxed), commit_low);
-        // A cached compute pipeline deferred to its first dispatch
-        // (`LARP_DEFER_CACHED_COMPUTE`, release line) is not kept here.
-        let always_keep = (compute && !defer_compute) || keep_graphics_pipelines();
+        let always_keep = compute || keep_graphics_pipelines();
         let guarded = keep_drawn || keep_quad || world;
         let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
         let warming = self.needs_blob_only(keep_resident);

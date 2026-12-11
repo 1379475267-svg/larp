@@ -63,15 +63,10 @@ static ASKED_NS: AtomicU64 = AtomicU64::new(SIXTIETH.as_nanos() as u64);
 
 /// The interval to pace by: the cap's where there is one, else `asked`.
 /// After a change of the cap in a run, the title goes on asking for the
-/// interval it had (#3556). The title asks for a 60 Hz device clock even
-/// with a cap of 120 or 240, so those need the cap's faster clock; but a
-/// longer interval asked for under such a cap (a 30 Hz sequence) is kept,
-/// as is any asked interval with a cap above 1000 (release line).
+/// interval it had (#3556).
 fn paced(asked: Duration, cap: u32) -> Duration {
     match cap {
         0 => asked,
-        1001.. => asked,
-        61.. if asked > SIXTIETH => asked,
         fps => Duration::from_nanos(1_000_000_000 / u64::from(fps)),
     }
 }
@@ -301,11 +296,6 @@ mod tests {
         assert_eq!(paced(sixtieth, 40), Duration::from_millis(25));
         // No cap seen: the title's own.
         assert_eq!(paced(sixtieth, 0), sixtieth);
-        // 120 and 240 need a faster clock than the 60 Hz the title asks for.
-        assert_eq!(paced(sixtieth, 120), Duration::from_nanos(8_333_333));
-        // A 30 Hz sequence under a cap above 60 is kept.
-        let thirtieth = Duration::from_micros(33_333);
-        assert_eq!(paced(thirtieth, 240), thirtieth);
     }
 
     #[test]
