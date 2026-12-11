@@ -1603,13 +1603,73 @@ impl Drop for Presenting {
     }
 }
 
+/// What frame generation's presenting side could not be made without, and
+/// the error that said so.
+#[derive(Debug, PartialEq)]
+enum NotMade<E> {
+    /// The fence its pictures signal.
+    Fence(E),
+    /// The event a wait for its pictures sleeps on.
+    Event(E),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for NotMade<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotMade::Fence(e) => write!(f, "no fence for its pictures: {e}"),
+            NotMade::Event(e) => write!(f, "no event to wait for its pictures on: {e}"),
+        }
+    }
+}
+
+/// The fence, then the event (made only once there is a fence), or the
+/// first of them that could not be made.
+fn fence_and_event<F, V, E>(
+    fence: Result<F, E>,
+    event: impl FnOnce() -> Result<V, E>,
+) -> Result<(F, V), NotMade<E>> {
+    let fence = fence.map_err(NotMade::Fence)?;
+    let event = event().map_err(NotMade::Event)?;
+    Ok((fence, event))
+}
+
+/// A give-up names the object that could not be made, and the event is not
+/// made without a fence.
+#[cfg(test)]
+#[test]
+fn the_presenting_side_names_what_it_could_not_make() {
+    let not_asked = || -> Result<(), u32> { panic!("the event is made without a fence") };
+    assert_eq!(
+        fence_and_event(Err::<(), u32>(1), not_asked),
+        Err(NotMade::Fence(1))
+    );
+    assert_eq!(
+        fence_and_event(Ok::<_, u32>('f'), || Err::<(), _>(2)),
+        Err(NotMade::Event(2))
+    );
+    assert_eq!(
+        fence_and_event(Ok::<_, u32>('f'), || Ok::<_, u32>('e')),
+        Ok(('f', 'e'))
+    );
+}
+
 impl Presenting {
-    fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
-        // SAFETY: plain object creation.
-        let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-        // SAFETY: plain auto-reset event creation.
-        let event = unsafe { CreateEventW(None, false, false, None) }.ok()?;
-        Some(Presenting {
+    /// The presenting side, or what it could not be made without.
+    fn new(
+        host: &Host,
+        swap_chain: &IDXGISwapChain3,
+        window: ([u32; 2], DXGI_FORMAT),
+    ) -> Result<Presenting, NotMade<windows::core::Error>> {
+        let (fence, event) = fence_and_event(
+            // SAFETY: plain object creation.
+            unsafe {
+                host.device
+                    .CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)
+            },
+            // SAFETY: plain auto-reset event creation.
+            || unsafe { CreateEventW(None, false, false, None) },
+        )?;
+        Ok(Presenting {
             swap_chain: swap_chain.clone(),
             window,
             fence,
@@ -2394,9 +2454,12 @@ fn switch(
         None => {
             // Of frames before it was on, and maybe of one long before.
             forget_inputs();
-            let Some(made) = Presenting::new(host, swap_chain, window) else {
-                give_up(generator, format_args!("no fence"), || None);
-                return 0;
+            let made = match Presenting::new(host, swap_chain, window) {
+                Ok(made) => made,
+                Err(why) => {
+                    give_up(generator, format_args!("{why}"), || None);
+                    return 0;
+                }
             };
             *presenting = Some(made);
             static PACER: Once = Once::new();
