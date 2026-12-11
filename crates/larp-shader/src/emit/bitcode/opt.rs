@@ -2273,8 +2273,9 @@ impl Module {
         // Two values that index handles of different kinds stay two (see
         // `heap_index_kinds`): a merge must not make one value index both
         // kinds where neither did. Where one of the two indexes both kinds
-        // already, the merge makes no new such value. The lowering makes each
-        // handle's index anew, so no value it makes indexes both kinds.
+        // already, the merge makes no new such value, and equal values of
+        // either kind all join it. The lowering makes each handle's index
+        // anew, so no value it makes indexes both kinds.
         let kinds_apart = |kinds: &[u8], i: u32, first: V| {
             let V::Inst(f) = first else { return false };
             let (a, b) = (kinds[i as usize], kinds[f as usize]);
