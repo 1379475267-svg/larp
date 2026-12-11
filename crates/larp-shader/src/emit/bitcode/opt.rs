@@ -2242,7 +2242,8 @@ impl Module {
     /// shares a uniform heap handle with the buffer's loads). Its index is computed apart from
     /// the loads' handle's, the same way: one value for both, after a merge of the two, crashes
     /// the same compiler again (22 compute programs of the title on an RX 9070 XT, 25.x
-    /// drivers). [`Self::merge`] keeps two such indices apart.
+    /// drivers). [`Self::merge`] keeps two such indices apart, unless one of them indexes both
+    /// kinds already.
     fn heap_index_kinds(&self) -> Vec<u8> {
         let mut kinds = vec![0u8; self.insts.len()];
         for inst in &self.insts {
@@ -2272,7 +2273,8 @@ impl Module {
         // Two values that index handles of different kinds stay two (see
         // `heap_index_kinds`): a merge must not make one value index both
         // kinds where neither did. Where one of the two indexes both kinds
-        // already, the merge makes no new such value.
+        // already, the merge makes no new such value. The lowering makes each
+        // handle's index anew, so no value it makes indexes both kinds.
         let kinds_apart = |kinds: &[u8], i: u32, first: V| {
             let V::Inst(f) = first else { return false };
             let (a, b) = (kinds[i as usize], kinds[f as usize]);
