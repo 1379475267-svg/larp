@@ -2350,7 +2350,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         let (pre_targets, pre_len) = pre_copy_uav_targets(
             &from_resource,
             &resource,
-            copy_positions.then_some(&ready.copies._pool),
+            copy_positions.then_some(&ready.copies.pool),
         );
         let pre_barriers = pre_targets.map(uav_barrier_for);
         l.note_rt_write();
@@ -3908,7 +3908,7 @@ fn uav_barrier_for(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
 /// copy dispatch in [`copied`]: always `from`, `dest` when distinct from `from`
 /// (ordering against prior reads/writes to a reused destination buffer on the
 /// same list), and `pool` when the positions copy dispatch runs (RAW/WAR on
-/// `ready.copies._pool`).
+/// `ready.copies.pool`).
 fn pre_copy_uav_targets<T: Copy + Eq>(from: T, dest: T, pool: Option<T>) -> ([T; 3], usize) {
     let mut out = [from; 3];
     let mut len = 1;

@@ -1512,12 +1512,6 @@ impl Midframe {
     }
 }
 
-impl Drop for Presenting {
-    fn drop(&mut self) {
-        MIDFRAME_TARGET.store(0, Release);
-    }
-}
-
 /// Called on the graphics submission thread right after a batch of `n_lists`
 /// command lists has been sent to `GRAPHICS` (with no `Host` lock held).
 /// When `LARP_FG_MIDFRAME` is active and `Kept(N)` is still waiting while Frame N+1
@@ -1593,7 +1587,13 @@ fn wake_pacer() {
 
 impl Drop for Presenting {
     fn drop(&mut self) {
-        if !self.event.is_invalid() {
+        MIDFRAME_TARGET.store(0, Release);
+        // A wait that gave up may have left the fence to signal the event
+        // later: then the handle is left open, so the fence never signals a
+        // closed (or reused) handle value. That happens only after a 2 s
+        // timeout (`switch` waits before it drops one).
+        // SAFETY: our fence.
+        if !self.event.is_invalid() && unsafe { self.fence.GetCompletedValue() } >= self.sent {
             // SAFETY: `self.event` is owned by `Presenting` and unused after drop.
             unsafe {
                 let _ = CloseHandle(self.event);
