@@ -56,6 +56,22 @@ def fix_archive(archive: Path) -> int:
             scripts = [item for item in source.infolist() if _is_linux_shell_script(item.filename)]
             if not scripts:
                 raise ValueError("no linux/*.sh entries found; refusing to rewrite the archive")
+
+            # A Unix symlink or special file ending in .sh is not a script file
+            # whose executable bit should be repaired. Reject it rather than
+            # silently converting its file type into a regular file.
+            non_regular = [
+                item.filename
+                for item in scripts
+                if item.create_system == 3
+                and stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG)
+            ]
+            if non_regular:
+                raise ValueError(
+                    "refusing to rewrite non-regular Unix Linux shell-script entries: "
+                    + ", ".join(non_regular)
+                )
+
             changed = sum(
                 item.create_system != 3
                 or stat.S_IFMT(item.external_attr >> 16) != stat.S_IFREG

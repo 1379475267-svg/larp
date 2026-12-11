@@ -90,6 +90,27 @@ class LinuxZipPermissionsTests(unittest.TestCase):
             self.assertEqual(len(problems), 1)
             self.assertIn("no linux/*.sh entries", problems[0])
 
+    def test_fix_rejects_unix_symlink_without_modifying_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                link = zipfile.ZipInfo("Larp/linux/setup.sh")
+                link.create_system = 3
+                link.external_attr = (stat.S_IFLNK | 0o777) << 16
+                archive.writestr(link, b"real.sh")
+                target = zipfile.ZipInfo("Larp/linux/real.sh")
+                target.create_system = 3
+                target.external_attr = (stat.S_IFREG | 0o755) << 16
+                archive.writestr(target, b"#!/usr/bin/env bash\\n")
+
+            original = path.read_bytes()
+
+            with self.assertRaisesRegex(ValueError, "non-regular Unix"):
+                fix_archive(path)
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(any("expected regular-file mode" in issue for issue in check_archive(path)))
+
     @unittest.skipUnless(os.name == "posix", "POSIX file modes are not portable on Windows")
     def test_fix_preserves_archive_file_mode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
