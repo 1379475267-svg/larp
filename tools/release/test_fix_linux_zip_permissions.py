@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import stat
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from fix_linux_zip_permissions import check_archive, fix_archive
+
+
+class LinuxZipPermissionsTests(unittest.TestCase):
+    def make_archive(self, path: Path, *, include_scripts: bool = True) -> None:
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.comment = b"release archive comment"
+            entries = []
+            if include_scripts:
+                entries.extend(
+                    [
+                        ("Larp/linux/setup.sh", b"#!/usr/bin/env bash\n"),
+                        ("Larp/linux/tests/check.sh", b"#!/usr/bin/env bash\n"),
+                    ]
+                )
+            entries.extend(
+                [
+                    ("Larp/README.txt", b"release package\n"),
+                    ("Larp/tools/release.sh", b"#!/usr/bin/env bash\n"),
+                ]
+            )
+            for name, data in entries:
+                info = zipfile.ZipInfo(name)
+                # Match a Windows-created ZIP: mode bits may be present in
+                # external_attr, but create_system still identifies FAT.
+                info.create_system = 0
+                info.external_attr = (stat.S_IFREG | 0o755) << 16
+                archive.writestr(info, data)
+
+    def test_check_rejects_fat_created_shell_entries_even_with_mode_bits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+
+            problems = check_archive(path)
+
+            self.assertEqual(len(problems), 2)
+            self.assertTrue(all("creator system" in problem for problem in problems))
+
+    def test_fix_marks_linux_shell_scripts_as_unix_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+
+            changed = fix_archive(path)
+
+            self.assertEqual(changed, 2)
+            self.assertEqual(check_archive(path), [])
+            with zipfile.ZipFile(path) as archive:
+                for name in ("Larp/linux/setup.sh", "Larp/linux/tests/check.sh"):
+                    info = archive.getinfo(name)
+                    mode = info.external_attr >> 16
+                    self.assertEqual(info.create_system, 3)
+                    self.assertEqual(stat.S_IFMT(mode), stat.S_IFREG)
+                    self.assertEqual(stat.S_IMODE(mode), 0o755)
+                readme = archive.getinfo("Larp/README.txt")
+                self.assertEqual(readme.create_system, 0)
+                self.assertEqual(readme.external_attr, (stat.S_IFREG | 0o755) << 16)
+                self.assertEqual(archive.read("Larp/README.txt"), b"release package\n")
+                unrelated_script = archive.getinfo("Larp/tools/release.sh")
+                self.assertEqual(unrelated_script.create_system, 0)
+                self.assertEqual(archive.read("Larp/tools/release.sh"), b"#!/usr/bin/env bash\n")
+                self.assertEqual(archive.comment, b"release archive comment")
+
+    def test_fix_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+
+            self.assertEqual(fix_archive(path), 2)
+            self.assertEqual(fix_archive(path), 0)
+            self.assertEqual(check_archive(path), [])
+
+    def test_check_rejects_archives_without_linux_shell_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path, include_scripts=False)
+
+            problems = check_archive(path)
+
+            self.assertEqual(len(problems), 1)
+            self.assertIn("no linux/*.sh entries", problems[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

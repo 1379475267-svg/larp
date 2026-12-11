@@ -25,6 +25,17 @@ Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, ma
 
 The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\larp.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is LarpCity's own complete package: no CNF base package or files from another fork are needed, and no game files are included** — you supply your own game folder.
 
+## Linux ZIP executable permissions
+
+When preparing a Linux release ZIP on Windows, set the ZIP creator system to Unix for every `linux/**/*.sh` entry; Unix mode bits alone are not sufficient. Before uploading the archive, run:
+
+```sh
+python tools/release/fix_linux_zip_permissions.py path/to/linux-release.zip --fix
+python tools/release/fix_linux_zip_permissions.py path/to/linux-release.zip --check
+```
+
+The repair is atomic and changes only the ZIP metadata for Linux shell scripts. The check command should pass before the asset is published.
+
 ## Updating without recompiling shaders
 
 Extract a new FULL zip to a *new* folder, then copy `cache\`, `data\` and `game-dir.txt` from the old folder — or simply extract the **UPDATE** zip over your existing folder. Starting from an empty `cache\` forces a full shader recompile.
