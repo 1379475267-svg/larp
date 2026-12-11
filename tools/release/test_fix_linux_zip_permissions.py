@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 import tempfile
 import unittest
@@ -88,6 +89,17 @@ class LinuxZipPermissionsTests(unittest.TestCase):
 
             self.assertEqual(len(problems), 1)
             self.assertIn("no linux/*.sh entries", problems[0])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes are not portable on Windows")
+    def test_fix_preserves_archive_file_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+            path.chmod(0o644)
+
+            fix_archive(path)
+
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,10 @@ def fix_archive(archive: Path) -> int:
         problems = check_archive(temporary)
         if problems:
             raise RuntimeError("rewritten ZIP failed validation: " + "; ".join(problems))
+        # mkstemp creates mode 0600 on POSIX; preserve the caller's archive
+        # permissions so this metadata repair does not change file access.
+        if os.name == "posix":
+            os.chmod(temporary, stat.S_IMODE(archive.stat().st_mode))
         os.replace(temporary, archive)
         temporary = None
         return changed
