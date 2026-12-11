@@ -2041,7 +2041,8 @@ pub(crate) fn removal_context() -> String {
 /// Whether the host device has been removed (its `GetDeviceRemovedReason`
 /// fails); false while there is no device. Makes no device.
 pub fn device_removed() -> bool {
-    // SAFETY: a plain query.
+    // SAFETY: a query without arguments of the device the static host
+    // holds for the run; it only reads the device's state.
     host_if_initialized()
         .is_some_and(|host| unsafe { host.device.GetDeviceRemovedReason() }.is_err())
 }
@@ -3560,8 +3561,11 @@ fn create() -> windows::core::Result<Host> {
             .map(|d| d.VendorId);
         let nvidia = vendor == Some(0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
-        let ps_keep_waterfall_default =
-            ps_keep_waterfall_default_for(is_amd, on_wine(), barycentrics_supported(&device) == Some(false));
+        let ps_keep_waterfall_default = ps_keep_waterfall_default_for(
+            is_amd,
+            on_wine(),
+            barycentrics_supported(&device) == Some(false),
+        );
         larp_shader::emit::set_ps_keep_waterfall_default(ps_keep_waterfall_default);
         if larp_shader::emit::ps_keep_waterfall_enabled() {
             tracing::info!(

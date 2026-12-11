@@ -52,7 +52,10 @@ pub fn asked(name: &str) -> Option<bool> {
 
 /// [`asked`] of a value already read; `name` is only for the warning.
 pub fn asked_in(name: &str, value: Option<&OsStr>) -> Option<bool> {
-    if value.and_then(OsStr::to_str).is_some_and(|v| unquoted_once(v).is_empty()) {
+    if value
+        .and_then(OsStr::to_str)
+        .is_some_and(|v| unquoted_once(v).is_empty())
+    {
         return None;
     }
     match said(value) {
@@ -219,7 +222,22 @@ mod tests {
     fn asked_keeps_the_default_for_a_value_that_is_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
         for bytes in [&b"0\xFF"[..], b"\xFF", b"1\xFF"] {
-            assert_eq!(asked_in("A_SWITCH", Some(OsStr::from_bytes(bytes))), None, "{bytes:?}");
+            assert_eq!(
+                asked_in("A_SWITCH", Some(OsStr::from_bytes(bytes))),
+                None,
+                "{bytes:?}"
+            );
+        }
+    }
+
+    /// As above, for a value with a lone surrogate.
+    #[cfg(windows)]
+    #[test]
+    fn asked_keeps_the_default_for_a_value_that_is_not_utf16_text() {
+        use std::os::windows::ffi::OsStringExt;
+        for wide in [&[0x30, 0xD800][..], &[0xD800][..], &[0x31, 0xD800][..]] {
+            let value = std::ffi::OsString::from_wide(wide);
+            assert_eq!(asked_in("A_SWITCH", Some(&value)), None, "{wide:?}");
         }
     }
 
@@ -366,6 +384,7 @@ mod tests {
             Some("0 "),
             Some("off"),
             Some("false"),
+            Some("no"),
             Some("true"),
             Some("yes"),
             Some("2"),
