@@ -1273,6 +1273,17 @@ fn should_sweep_before_submit(behind: bool, now: u64, last_swept: u64) -> bool {
     !behind || now > last_swept + SWEEP_SETTLE_MS
 }
 
+/// Whether [`Host::sweep`] runs now: with no flights in the air, at once;
+/// behind flights, once a second, or with `settle` (`LARP_SWEEP_SETTLE=1`)
+/// after [`SWEEP_SETTLE_MS`] as [`should_sweep_before_submit`] says.
+fn sweep_due(behind: bool, settle: bool, now: u64, last_swept: u64) -> bool {
+    if !behind || settle {
+        should_sweep_before_submit(behind, now, last_swept)
+    } else {
+        now > last_swept + 1000
+    }
+}
+
 /// Once a second, before a submission starts: lets go of what nothing
 /// names any more (copies of windows of title memory).
 fn sweep() {
@@ -3273,7 +3284,9 @@ fn create() -> windows::core::Result<Host> {
         }
         tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
         let native = !on_wine();
-        // Under Wine, vkd3d-proton's dxil-spirv reads the translated code: one return block.
+        // Under Wine, vkd3d-proton's dxil-spirv reads the translated code: one
+        // return block, as DXC writes it (a loop with a returning exit plus
+        // another exit is what older dxil-spirv wrote invalid SPIR-V for).
         larp_shader::emit::set_single_return(!native);
         // PIX can also launch this process with the GPU capturer already loaded.
         let pix = native
@@ -8171,59 +8184,7 @@ fn inline_small_copies(host: &Host) -> bool {
 /// `LARP_SWEEP_SETTLE=1`: restores the legacy 5 s full-GPU settle before `sweep()`.
 fn sweep_settle() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_SWEEP_SETTLE").is_some_and(|v| v == "1"))
-}
-
-fn copy_runs_emit(
-    list: &ID3D12GraphicsCommandList,
-    copies: &[CopyRef<'_>],
-    run: &mut [usize],
-    opt: bool,
-    local: &mut [u64; 2 * COPY_CLASSES],
-) {
-    // SAFETY: `list` is an open command list and all source/dest buffers remain live until submission finishes.
-    unsafe {
-        if opt {
-            if run.len() > 2 {
-                run.sort_unstable_by_key(|&i| {
-                    let c = &copies[i];
-                    (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at)
-                });
-            }
-            let mut i = 0;
-            while i < run.len() {
-                let first = &copies[run[i]];
-                let mut len = first.len;
-                let to_raw = first.to.as_raw();
-                let from_raw = first.from.as_raw();
-                while i + 1 < run.len() {
-                    let next = &copies[run[i + 1]];
-                    if next.class as usize == first.class as usize
-                        && next.to.as_raw() == to_raw
-                        && next.from.as_raw() == from_raw
-                        && first.at + len == next.at
-                        && first.offset + len == next.offset
-                    {
-                        len += next.len;
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                list.CopyBufferRegion(first.to, first.at, first.from, first.offset, len);
-                local[2 * first.class as usize] += 1;
-                local[2 * first.class as usize + 1] += len;
-                i += 1;
-            }
-        } else {
-            for &idx in run.iter() {
-                let copy = &copies[idx];
-                list.CopyBufferRegion(copy.to, copy.at, copy.from, copy.offset, copy.len);
-                local[2 * copy.class as usize] += 1;
-                local[2 * copy.class as usize + 1] += copy.len;
-            }
-        }
-    }
+    *ON.get_or_init(|| larp_core::switch::on("LARP_SWEEP_SETTLE"))
 }
 
 fn record_copy_stats(local: [u64; 2 * COPY_CLASSES], list_count: u64) {
@@ -8588,19 +8549,22 @@ impl Host {
         };
         let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
         if total > 0 {
-            let total_bytes: u64 = pieces
-                .iter()
-                .map(|c| c.len)
-                .chain(up.iter().map(|s| s.len))
-                .chain(heap.iter().flat_map(|(q, _)| q.iter().map(|c| c.len)))
-                .sum();
-            let copy_queue_idle = !COPIES_UNSIGNALLED.load(Ordering::Relaxed)
-                && self.copy_sent.load(Ordering::Acquire)
-                    <= self.copy_waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::GRAPHICS];
-            let can_inline = queue == crate::queues::GRAPHICS
-                && inline_small_copies(self)
-                && total_bytes <= INLINE_COPY_MAX_BYTES
-                && copy_queue_idle;
+            // The switch first: with it off (the default) nothing else is read.
+            let can_inline = queue == crate::queues::GRAPHICS && inline_small_copies(self) && {
+                let total_bytes: u64 = pieces
+                    .iter()
+                    .map(|c| c.len)
+                    .chain(up.iter().map(|s| s.len))
+                    .chain(heap.iter().flat_map(|(q, _)| q.iter().map(|c| c.len)))
+                    .sum();
+                let copy_queue_idle = || {
+                    !COPIES_UNSIGNALLED.load(Ordering::Relaxed)
+                        && self.copy_sent.load(Ordering::Acquire)
+                            <= self.copy_waited.lock().unwrap_or_else(|e| e.into_inner())
+                                [crate::queues::GRAPHICS]
+                };
+                total_bytes <= INLINE_COPY_MAX_BYTES && copy_queue_idle()
+            };
 
             if !pieces.is_empty() {
                 crate::sparse::send(self);
@@ -8871,14 +8835,30 @@ impl Host {
         if copies.is_empty() {
             return true;
         }
-        let mut runs = copy_runs(copies);
-        if runs.is_empty() {
+        let info = |i: usize| {
+            let c = &copies[i];
+            (
+                c.to.as_raw() as usize,
+                c.from.as_raw() as usize,
+                c.at,
+                c.offset,
+                c.len,
+                c.class as usize,
+            )
+        };
+        let mut runs = copy_stream::prepare(copies.len(), info, || copy_runs(copies));
+        let count = runs.len();
+        if count == 0 {
             return true;
         }
         let Some((lease, list)) = self.small_list() else {
             return false;
         };
         let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() else {
+            // Closed before it goes back to its pool: an open list would
+            // leave its allocator recording.
+            // SAFETY: the list `small_list` opened, with nothing recorded.
+            let _ = unsafe { list.Close() };
             keep_small(number, (lease, list), Vec::new());
             return false;
         };
@@ -8911,16 +8891,27 @@ impl Host {
         // SAFETY: `list` is open on a DIRECT allocator and all source/dest buffers stay alive until `number` finishes.
         let sent = unsafe {
             crate::submitzones::host(|| -> windows::core::Result<()> {
-                for (r_idx, run) in runs.iter_mut().enumerate() {
+                for r_idx in 0..count {
                     if r_idx > 0 {
                         list7.Barrier(&[between_group]);
                     }
-                    copy_runs_emit(&list, copies, run, opt, &mut local);
+                    runs.emit(r_idx, info, opt, |i, len| {
+                        let c = &copies[i];
+                        // Emission joins only contiguous ranges in the same pair of buffers.
+                        list.CopyBufferRegion(c.to, c.at, c.from, c.offset, len);
+                        local[2 * c.class as usize] += 1;
+                        local[2 * c.class as usize + 1] += len;
+                    });
                 }
                 list7.Barrier(&[after_group]);
                 crate::cardzones::layer_close(&list);
                 list.Close()?;
-                self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                let cmd: ID3D12CommandList = list.cast()?;
+                // Under the graphics queue's lock, as every submission there
+                // (the pacer thread presents on it).
+                self.with_queue(crate::queues::GRAPHICS, |q| {
+                    q.ExecuteCommandLists(&[Some(cmd)])
+                });
                 Ok(())
             })
         };
@@ -11422,8 +11413,9 @@ impl Host {
     }
 
     /// Runs [`sweep`] outside `self.submitted.lock()` before a submission starts:
-    /// immediately when no flights are in the air, or after [`SWEEP_SETTLE_MS`]
-    /// while flights stay in the air.
+    /// immediately when no flights are in the air, and while flights stay in the
+    /// air once a second (after [`SWEEP_SETTLE_MS`] with `LARP_SWEEP_SETTLE=1`;
+    /// [`sweep_due`]).
     fn sweep(&self, late: bool) {
         tick();
         let behind = late && flying();
@@ -11431,22 +11423,16 @@ impl Host {
         // of is named by no list, and nothing runs now (behind flights the
         // sweep waits for a submission that finds none in the air: there is
         // one at every present).
-        // When flights stay in the air beyond `SWEEP_SETTLE_MS`, run sweep
-        // without draining the GPU pipeline: stage::sweep and shadow::let_go_idle
-        // guard in-flight resources via IDLE_FRAMES, refcounts, and deferred
-        // retirement (`retire_release`).
-        // The AMD/Linux line: behind flights, sweep at most once a second
-        // without the legacy settle (`LARP_SWEEP_SETTLE=1` restores the 5 s one).
+        // Behind flights the sweep runs without draining the GPU pipeline:
+        // stage::sweep and shadow::let_go_idle guard in-flight resources via
+        // IDLE_FRAMES, refcounts, and deferred retirement (`retire_release`).
         static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let now = now_ms();
         let last = SWEPT.load(Ordering::Relaxed);
-        let due = if !behind || sweep_settle() {
-            should_sweep_before_submit(behind, now, last)
-        } else {
-            now > last + 1000
-        };
-        if due && let Some(_guard) = try_enter_sweep(&SWEEPING) {
+        if sweep_due(behind, sweep_settle(), now, last)
+            && let Some(_guard) = try_enter_sweep(&SWEEPING)
+        {
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
@@ -17838,10 +17824,23 @@ mod execute_own_retirement_tests {
         assert_eq!(chained, vec![0x1000, 0x2000, 0x3000]);
 
         // Present-only or drained frames (`behind == false`) always sweep;
-        // frames behind active flights sweep only after `SWEEP_SETTLE_MS`.
+        // with the settle, frames behind active flights sweep only after
+        // `SWEEP_SETTLE_MS`.
         assert!(should_sweep_before_submit(false, 100, 100));
         assert!(!should_sweep_before_submit(true, 100 + SWEEP_SETTLE_MS, 100));
         assert!(should_sweep_before_submit(true, 100 + SWEEP_SETTLE_MS + 1, 100));
+    }
+
+    /// Behind flights the sweep runs once a second; with `LARP_SWEEP_SETTLE=1`
+    /// after the 5 s settle; with no flights at once.
+    #[test]
+    fn behind_flights_the_sweep_runs_once_a_second() {
+        assert!(sweep_due(false, false, 100, 100));
+        assert!(sweep_due(false, true, 100, 100));
+        assert!(!sweep_due(true, false, 100 + 1000, 100));
+        assert!(sweep_due(true, false, 100 + 1001, 100));
+        assert!(!sweep_due(true, true, 100 + 1001, 100));
+        assert!(sweep_due(true, true, 100 + SWEEP_SETTLE_MS + 1, 100));
     }
 
     #[test]

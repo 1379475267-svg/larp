@@ -2073,7 +2073,9 @@ impl Module {
                 }
                 self.blocks[b].term = Some(Term::CondBr(c, t, f));
             }
-            steps.push(Step::Leave(known_mark, raw_mark, bits_mark, cmp_mark, alt_mark));
+            steps.push(Step::Leave(
+                known_mark, raw_mark, bits_mark, cmp_mark, alt_mark,
+            ));
             for &c in tree.children[b].iter().rev() {
                 steps.push(Step::Enter(c));
             }
@@ -4119,6 +4121,73 @@ mod tests {
             args[1]
         };
         [index(&m, handles[0]), index(&m, handles[1]), index(&m, handles[2])]
+    }
+
+    /// Two heap handles indexed by lane 0 of two equal raw buffer loads, the second handle
+    /// non-uniform when `second_non_uniform`: the index arguments after `passes`. The raw
+    /// load reuse may make the loads one; the indices are what [`Module::merge`] keeps apart.
+    fn raw_load_indices(second_non_uniform: bool, passes: u32) -> (V, V) {
+        let mut m = Module::default();
+        let (i32t, i8t, void) = (m.int(32), m.int(8), m.void());
+        let res_ret = m.named_struct("dx.types.ResRet.i32", vec![i32t, i32t, i32t, i32t, i32t]);
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let bool_t = m.int(1);
+        let heap_ty = m.func_ty(i32t, vec![i32t, i32t, bool_t, bool_t]);
+        m.ptr(heap_ty);
+        let heap = m.function(
+            "dx.op.createHandleFromHeap",
+            heap_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
+        let load_ty = m.func_ty(res_ret, vec![i32t, i32t, i32t, i32t, i8t, i32t]);
+        m.ptr(load_ty);
+        let load = m.function(
+            "dx.op.rawBufferLoad.i32",
+            load_ty,
+            Some(Attr::ReadOnly),
+            false,
+        );
+        let sink_ty = m.func_ty(void, vec![i32t, i32t, i32t]);
+        m.ptr(sink_ty);
+        let sink = m.function("dx.op.sink", sink_ty, Some(Attr::NoUnwind), false);
+        let b = m.new_block();
+        let (k139, k0, k218, k4) = (m.i32(139), m.i32(0), m.i32(218), m.i32(4));
+        let (mask, no) = (m.i8(1), m.bool(false));
+        let table = m.call(b, heap, vec![k218, k0, no, no]);
+        let first_load = m.call(b, load, vec![k139, table, k0, k0, mask, k4]);
+        let first_index = m.extract(b, first_load, 0);
+        let first = m.call(b, heap, vec![k218, first_index, no, no]);
+        let second_load = m.call(b, load, vec![k139, table, k0, k0, mask, k4]);
+        let second_index = m.extract(b, second_load, 0);
+        let flag = m.bool(second_non_uniform);
+        let second = m.call(b, heap, vec![k218, second_index, no, flag]);
+        m.call(b, sink, vec![k0, first, second]);
+        m.terminate(b, Term::Ret);
+        m.optimise(passes);
+        let index = |m: &Module, h: V| {
+            let V::Inst(i) = h else { panic!() };
+            let Op::Call(_, args) = &m.insts[i as usize].op else {
+                panic!()
+            };
+            args[1]
+        };
+        (index(&m, first), index(&m, second))
+    }
+
+    #[test]
+    fn indices_read_from_one_raw_load_stay_apart_by_kind() {
+        // The loads may be joined (raw load reuse, block reads); the uniform and the
+        // non-uniform index made from them stay two values.
+        for passes in [REUSE | LOADS, MODULE] {
+            let (a, b) = raw_load_indices(true, passes);
+            assert_ne!(a, b, "passes {passes:#x}");
+            // Of one kind: one value.
+            let (a, b) = raw_load_indices(false, passes);
+            assert_eq!(a, b, "passes {passes:#x}");
+        }
     }
 
     #[test]

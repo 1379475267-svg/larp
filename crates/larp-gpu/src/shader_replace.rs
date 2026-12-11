@@ -315,7 +315,7 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
 /// The build of a replacement for the host's view heap. Every 1M-slot build
 /// has the portable heap's null, title-end and heap-view slots built in, so on
 /// the wide heap (`LARP_VIEW_HEAP=uncapped`) only a `heap-2097152` build is
-/// usable: without one the program is the translation's, as on `main`.
+/// usable: without one the program is the translation's.
 fn pick_heap_variant<'a>(hash: &str, stage: &str, file: &'a File) -> Option<&'a File> {
     if larp_shader::emit::view_heap_limit() == (1 << 21) - 1 {
         if file.wide.is_none() {
