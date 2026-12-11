@@ -89,6 +89,36 @@ class LinuxZipPermissionsTests(unittest.TestCase):
                 self.assertEqual(folder.create_system, 3)
                 self.assertEqual(stat.S_IFMT(folder.external_attr >> 16), stat.S_IFDIR)
 
+    def test_fix_supports_update_archive_with_only_linux_scripts(self) -> None:
+        # UPDATE archives can contain only the launcher/setup scripts, not the
+        # complete FULL package. The same metadata repair must cover that subset.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "linux-UPDATE.zip"
+            names = (
+                "Larp/linux/build.sh",
+                "Larp/linux/common.sh",
+                "Larp/linux/run.sh",
+                "Larp/linux/setup.sh",
+            )
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in names:
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 0
+                    info.external_attr = (stat.S_IFREG | 0o600) << 16
+                    archive.writestr(info, b"#!/usr/bin/env bash\n")
+
+            self.assertTrue(check_archive(path))
+            self.assertEqual(fix_archive(path), len(names))
+            self.assertEqual(check_archive(path), [])
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(set(archive.namelist()), set(names))
+                for name in names:
+                    info = archive.getinfo(name)
+                    mode = info.external_attr >> 16
+                    self.assertEqual(info.create_system, 3)
+                    self.assertEqual(stat.S_IFMT(mode), stat.S_IFREG)
+                    self.assertEqual(stat.S_IMODE(mode), 0o755)
+
     def test_fix_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release.zip"
