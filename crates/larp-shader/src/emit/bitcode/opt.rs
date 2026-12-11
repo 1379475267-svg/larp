@@ -4699,6 +4699,81 @@ mod tests {
         [index(&m, handles[0]), index(&m, handles[1]), index(&m, handles[2])]
     }
 
+    /// The index of the first heap handle of each group, after [`REUSE`]: each group is one
+    /// computation of the same value, indexing a heap handle per entry of the group, each
+    /// non-uniform as the entry says.
+    fn grouped_handle_indices(groups: &[&[bool]]) -> Vec<V> {
+        let mut m = Module::default();
+        let (i32t, void) = (m.int(32), m.void());
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(tid_ty);
+        let tid = m.function(
+            "dx.op.threadIdInGroup.i32",
+            tid_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
+        let bool_t = m.int(1);
+        let heap_ty = m.func_ty(i32t, vec![i32t, i32t, bool_t, bool_t]);
+        m.ptr(heap_ty);
+        let heap = m.function(
+            "dx.op.createHandleFromHeap",
+            heap_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
+        let sink_ty = m.func_ty(void, vec![i32t, i32t]);
+        m.ptr(sink_ty);
+        let sink = m.function("dx.op.sink", sink_ty, Some(Attr::NoUnwind), false);
+        let b = m.new_block();
+        let (k95, k0, k1, k218) = (m.i32(95), m.i32(0), m.i32(1), m.i32(218));
+        let no = m.bool(false);
+        let lane = m.call(b, tid, vec![k95, k0]);
+        let mut firsts = Vec::new();
+        for group in groups {
+            let index = m.bin(b, Bin::Add, lane, k1);
+            for (n, &flag) in group.iter().enumerate() {
+                let flag = m.bool(flag);
+                let handle = m.call(b, heap, vec![k218, index, no, flag]);
+                m.call(b, sink, vec![k0, handle]);
+                if n == 0 {
+                    firsts.push(handle);
+                }
+            }
+        }
+        m.terminate(b, Term::Ret);
+        m.optimise(REUSE);
+        firsts
+            .into_iter()
+            .map(|h| {
+                let V::Inst(i) = h else { panic!() };
+                let Op::Call(_, args) = &m.insts[i as usize].op else {
+                    panic!()
+                };
+                args[1]
+            })
+            .collect()
+    }
+
+    /// A value that indexes both kinds already merges with an equal value of one kind, in
+    /// either order: no value comes to index both kinds that did not before. Two values of one
+    /// kind each, the kinds different, stay apart.
+    #[test]
+    fn an_index_of_both_kinds_takes_an_equal_one_of_either_kind() {
+        let (u, n) = (false, true);
+        for later in [u, n] {
+            let i = grouped_handle_indices(&[&[u, n], &[later]]);
+            assert_eq!(i[0], i[1], "both kinds first, then non-uniform {later}");
+            let i = grouped_handle_indices(&[&[later], &[u, n]]);
+            assert_eq!(i[0], i[1], "non-uniform {later} first, then both kinds");
+        }
+        let i = grouped_handle_indices(&[&[u], &[n]]);
+        assert_ne!(i[0], i[1], "one kind each stay apart");
+    }
+
     /// Two heap handles indexed by lane 0 of two equal raw buffer loads, the second handle
     /// non-uniform when `second_non_uniform`: the index arguments after `passes`. The raw
     /// load reuse may make the loads one; the indices are what [`Module::merge`] keeps apart.
