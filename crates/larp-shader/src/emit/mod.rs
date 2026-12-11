@@ -1514,7 +1514,7 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
 mod windows_amd_default_tests {
     /// [`super::windows_switch_for`] of a value given as text.
     fn windows_switch_for(value: Option<&str>, on_wine: bool) -> bool {
-        super::windows_switch_for("LARP_TEST", value.map(std::ffi::OsStr::new), on_wine)
+        super::windows_switch_for("A_SWITCH", value.map(std::ffi::OsStr::new), on_wine)
     }
 
     /// The translator switches take `larp_core::switch`'s words: an on word

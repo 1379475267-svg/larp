@@ -127,7 +127,7 @@ mod tests {
     /// an unknown value left to that default too.
     #[test]
     fn asked_reads_three_states() {
-        let asked = |v: Option<&str>| asked_in("LARP_TEST", v.map(OsStr::new));
+        let asked = |v: Option<&str>| asked_in("A_SWITCH", v.map(OsStr::new));
         assert_eq!(asked(None), None);
         assert_eq!(asked(Some(" ON ")), Some(true));
         assert_eq!(asked(Some("yes")), Some(true));
