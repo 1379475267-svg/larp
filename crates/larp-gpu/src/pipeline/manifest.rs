@@ -420,7 +420,9 @@ struct Parts {
     driver: Option<u32>,
     blackwell: bool,
     /// What the static samplers' places in a name are this run
-    /// (`super::samplers::identity`): the order's, whole or in part, or none.
+    /// (`super::samplers::identity`): the order's places (the title's, and
+    /// under Wine the listed samplers past them), as many as were placed, or
+    /// unordered.
     samplers: &'static [u8],
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
@@ -681,7 +683,7 @@ mod tests {
             ("blackwell", |p| p.blackwell = true),
             // The static samplers' places: part of the order, or no order kept.
             ("samplers in part", |p| {
-                p.samplers = b"title places\x18\0\0\0"
+                p.samplers = b"title places\x19\0\0\0"
             }),
             ("samplers unordered", |p| p.samplers = b"unordered"),
             ("d3d12", |p| p.modules[0].push(b'!')),
