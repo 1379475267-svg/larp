@@ -2600,10 +2600,20 @@ pub(crate) fn host_cell() -> &'static OnceLock<Option<Host>> {
 pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
         Ok(host) => {
-            require_shader_caps(&host.device);
-            require_ray_queries(&host.device);
-            note_native_16bit(&host.device);
-            Some(host)
+            // Shader capabilities first: a card refused for them is not
+            // told that `LARP_ALLOW_NO_RT` bypasses the ray-tracing check.
+            let verdict =
+                require_shader_caps(&host.device).and_then(|()| require_ray_queries(&host.device));
+            match verdict {
+                Ok(()) => {
+                    note_native_16bit(&host.device);
+                    Some(host)
+                }
+                Err(refusal) => {
+                    refuse_unsupported_gpu(&refusal);
+                    None
+                }
+            }
         }
         Err(e) => {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
@@ -2784,14 +2794,16 @@ fn shader_caps_refusal(missing_barycentrics: bool, missing_mesh_shaders: bool, w
     )
 }
 
-/// Stops the run on a host device missing `SV_Barycentrics` or mesh shaders
-/// (SM 6.6), before `require_ray_queries` runs so cards without these
-/// capabilities are not told `LARP_ALLOW_NO_RT=1` can bypass them.
-fn require_shader_caps(device: &ID3D12Device) {
+/// Refuses a host device missing `SV_Barycentrics` or mesh shaders (SM 6.6):
+/// `Err` is the refusal's text, and `host()` stops the run
+/// ([`refuse_unsupported_gpu`]). Runs before `require_ray_queries`, so cards
+/// without these capabilities are not told `LARP_ALLOW_NO_RT=1` can bypass
+/// them.
+fn require_shader_caps(device: &ID3D12Device) -> Result<(), String> {
     let barycentrics = barycentrics_supported(device);
     let mesh_shaders = mesh_shaders_supported(device);
     match required_shader_caps(barycentrics, mesh_shaders) {
-        RequiredShaderCaps::Supported => {}
+        RequiredShaderCaps::Supported => Ok(()),
         RequiredShaderCaps::Unknown {
             barycentrics_unknown,
             mesh_shaders_unknown,
@@ -2800,23 +2812,41 @@ fn require_shader_caps(device: &ID3D12Device) {
                 "host device: {} support could not be read; continuing without startup refusal",
                 shader_cap_names(barycentrics_unknown, mesh_shaders_unknown),
             );
+            Ok(())
         }
         RequiredShaderCaps::Refused {
             missing_barycentrics,
             missing_mesh_shaders,
-        } => {
-            // The log is the process' stderr, so this one line reaches both.
-            tracing::error!(
-                "{}",
-                shader_caps_refusal(missing_barycentrics, missing_mesh_shaders, on_wine())
-            );
-            // A test binary on such a box fails that test instead of leaving.
-            if cfg!(test) {
-                panic!("host device missing required shader capabilities");
-            }
-            std::process::exit(EXIT_UNSUPPORTED_GPU);
-        }
+        } => Err(shader_caps_refusal(
+            missing_barycentrics,
+            missing_mesh_shaders,
+            on_wine(),
+        )),
     }
+}
+
+/// Stops the run on a host device larp refuses, with `refusal` logged and
+/// exit code [`EXIT_UNSUPPORTED_GPU`]. larp-gpu's own test binary is not
+/// stopped: it prints `refusal` and returns, `host()` keeps no device, and
+/// the tests that need one skip. Runs inside `host()`'s initialization,
+/// which `extern "system"` methods reach, so a refusal returns rather than
+/// panics.
+fn refuse_unsupported_gpu(refusal: &str) {
+    if cfg!(test) {
+        eprintln!("{refusal}\nhost device refused: tests that need it skip");
+        return;
+    }
+    // The log is the process' stderr, so this one line reaches both.
+    tracing::error!("{refusal}");
+    std::process::exit(EXIT_UNSUPPORTED_GPU);
+}
+
+/// In larp-gpu's test binary a refusal returns instead of panicking or
+/// ending the process.
+#[cfg(test)]
+#[test]
+fn a_refusal_in_the_test_binary_returns() {
+    refuse_unsupported_gpu("host device: unsupported GPU (this test's own refusal)");
 }
 
 #[cfg(test)]
@@ -3003,12 +3033,13 @@ fn ray_queries_partial(wine: bool) -> String {
     )
 }
 
-/// Stops the run on a host device with no ray tracing, unless
-/// `LARP_ALLOW_NO_RT` allows it: the title's ray-traced work would otherwise
-/// be dropped and the title led into a stall or crash. Warns at tier 1.0 or
-/// when the tier can't be read. `create()` has one caller, `host()`, which
-/// runs this; larp_shader's `Host` makes its own device and is not checked.
-fn require_ray_queries(device: &ID3D12Device) {
+/// Refuses a host device with no ray tracing, unless `LARP_ALLOW_NO_RT`
+/// allows it: the title's ray-traced work would otherwise be dropped and the
+/// title led into a stall or crash. `Err` is the refusal's text, and `host()`
+/// stops the run ([`refuse_unsupported_gpu`]). Warns at tier 1.0 or when the
+/// tier can't be read. `create()` has one caller, `host()`, which runs this;
+/// larp_shader's `Host` makes its own device and is not checked.
+fn require_ray_queries(device: &ID3D12Device) -> Result<(), String> {
     let tier = raytracing_tier(device);
     let wine = on_wine();
     match ray_queries(tier, larp_core::switch::on("LARP_ALLOW_NO_RT")) {
@@ -3022,16 +3053,9 @@ fn require_ray_queries(device: &ID3D12Device) {
             "host device: no DXR, run anyway (LARP_ALLOW_NO_RT): host ray tracing is off and its work is \
              dropped; expect stalls or a crash in 3D scenes"
         ),
-        RayQueries::Refused => {
-            // The log is the process' stderr, so this one line reaches both.
-            tracing::error!("{}", ray_queries_refusal(tier.unwrap_or(0), wine));
-            // A test binary on such a box fails that test instead of leaving.
-            if cfg!(test) {
-                panic!("host device below DXR tier 1.0");
-            }
-            std::process::exit(EXIT_UNSUPPORTED_GPU);
-        }
+        RayQueries::Refused => return Err(ray_queries_refusal(tier.unwrap_or(0), wine)),
     }
+    Ok(())
 }
 
 /// The process' exit code for a GPU without ray tracing (not 3: that is
@@ -19358,7 +19382,11 @@ extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if handle_presenter_window_proc(hwnd.0, message, wparam.0, lparam.0) {
-        return LRESULT(0);
+        // A handled WM_SETCURSOR must return TRUE to stop child-window fallback.
+        return LRESULT(isize::from(message == WM_SETCURSOR));
+    }
+    if erase_background(hwnd.0, message, wparam.0) {
+        return LRESULT(1);
     }
     // SAFETY: the default handling for our window.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
@@ -19482,6 +19510,45 @@ fn report_key_switch(switched: Option<&fn(bool)>) {
     if let Some(switched) = switched {
         switched(borderless);
     }
+}
+
+/// For the procedure of a window the picture may be shown in (the title's,
+/// through `larp-hle`, or ours), before anything else sees `message`: true
+/// if it is `WM_ERASEBKGND`, which is then answered here and goes no
+/// further (the procedure returns 1, erased). The client area is filled
+/// black in the device context the message names; without a usable
+/// context or client rectangle nothing is erased and this is false.
+///
+/// The default procedure erases with the class's brush, and a title's
+/// class may name `COLOR_WINDOW + 1`, white in the light theme. The window
+/// is erased whenever part of it is uncovered again, as when Alt+Tab
+/// brings it back, and what the brush paints can show until the swap
+/// chain's next picture: SDR white over an HDR10 picture, most visible
+/// where the title presents slowly, as on its pause screen.
+pub fn erase_background(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize) -> bool {
+    use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH, HDC};
+    if message != WM_ERASEBKGND {
+        return false;
+    }
+    let hdc = HDC(wparam as *mut std::ffi::c_void);
+    let mut client = RECT::default();
+    // SAFETY: the device context and window the system named for this
+    // message, on the window's thread; a stock brush, never deleted.
+    unsafe {
+        if hdc.is_invalid() || GetClientRect(HWND(hwnd), &mut client).is_err() {
+            return false;
+        }
+        FillRect(hdc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+    }
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+        tracing::info!(
+            hwnd = format_args!("{hwnd:p}"),
+            shown_in = hwnd as usize == SHOWN_IN.load(Ordering::Acquire),
+            "window: background erased black, not with its class's brush (first 8 said)"
+        );
+    }
+    true
 }
 
 /// How a window was before [`switch_borderless`] made it cover its monitor.
@@ -19674,7 +19741,7 @@ mod presenter_window_proc_tests {
 
     use super::{
         HWND, LPARAM, LRESULT, SC_KEYMENU, SC_RESTORE, SHOWN_IN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-        WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WPARAM, WindowMessageHandler,
+        WM_SETCURSOR, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WPARAM, WindowMessageHandler,
         dispatch_presenter_message, handle_presenter_window_proc, on_presenter_message,
         window_proc,
     };
@@ -19687,7 +19754,7 @@ mod presenter_window_proc_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((hwnd as usize, message, wparam, lparam));
-        message == WM_LBUTTONDOWN
+        matches!(message, WM_LBUTTONDOWN | WM_SETCURSOR)
     }
 
     struct RestoreGuard {
@@ -19740,6 +19807,15 @@ mod presenter_window_proc_tests {
                 (0x5050, WM_LBUTTONDOWN, 0x33, 0x44),
                 (0x5050, WM_MOUSEMOVE, 0x55, 0x66),
             ]
+        );
+        RECORDED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        // A child asks its parent to set the cursor. Returning FALSE would
+        // let DefWindowProc restore the child's class cursor over our choice.
+        let hit_client = LPARAM(super::HTCLIENT as isize);
+        assert_eq!(
+            window_proc(HWND(fake_hwnd), WM_SETCURSOR, WPARAM(0x6060), hit_client),
+            LRESULT(1)
         );
         RECORDED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
@@ -19804,6 +19880,7 @@ mod presenter_window_proc_tests {
 }
 
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+    use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
     const CLASS: PCWSTR = w!("larp");
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
@@ -19814,6 +19891,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             ..Default::default()
         };
         RegisterClassExW(&class);
@@ -19838,6 +19916,61 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             Some(instance.into()),
             None,
         )
+    }
+}
+
+#[cfg(test)]
+mod erase_tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{
+        BLACK_BRUSH, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetPixel, GetStockObject, PatBlt, ReleaseDC, SelectObject, WHITENESS,
+    };
+
+    #[test]
+    fn erase_background_answers_only_its_message_and_fills_black() {
+        let hwnd = make_window(64, 48).expect("a window");
+        // SAFETY: the test's own window, a memory device context, all
+        // released before the test ends.
+        unsafe {
+            assert_eq!(
+                GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND),
+                GetStockObject(BLACK_BRUSH).0 as usize,
+                "the layer's own window class erases black"
+            );
+            let screen = GetDC(Some(hwnd));
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, 64, 48);
+            let old = SelectObject(dc, bitmap.into());
+            assert!(PatBlt(dc, 0, 0, 64, 48, WHITENESS).as_bool());
+            assert!(!erase_background(hwnd.0, WM_PAINT, dc.0 as usize));
+            assert!(
+                !erase_background(hwnd.0, WM_ERASEBKGND, 0),
+                "no device context: nothing erased"
+            );
+            assert_ne!(
+                GetPixel(dc, 4, 4).0,
+                0,
+                "other messages leave the surface alone"
+            );
+            assert!(erase_background(hwnd.0, WM_ERASEBKGND, dc.0 as usize));
+            assert_eq!(GetPixel(dc, 4, 4).0, 0, "erased black");
+            assert!(PatBlt(dc, 0, 0, 64, 48, WHITENESS).as_bool());
+            assert_eq!(
+                SendMessageW(hwnd, WM_ERASEBKGND, Some(WPARAM(dc.0 as usize)), None),
+                LRESULT(1)
+            );
+            assert_eq!(
+                GetPixel(dc, 4, 4).0,
+                0,
+                "the layer's window procedure erases black"
+            );
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(Some(hwnd), screen);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
 
