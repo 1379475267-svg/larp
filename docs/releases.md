@@ -36,7 +36,7 @@ python tools/release/fix_linux_zip_permissions.py path/to/linux-UPDATE.zip --fix
 python tools/release/fix_linux_zip_permissions.py path/to/linux-UPDATE.zip --check
 ```
 
-The repair is atomic and changes only the ZIP metadata for Linux shell scripts. The check command should pass before the asset is published. It refuses Unix symlink or special-file `.sh` entries without modifying the archive, and ignores directory entries ending in `.sh/`.
+The repair is atomic and changes only the ZIP metadata for Linux shell scripts. The check command should pass before the asset is published. It refuses Unix symlink or special-file `.sh` entries and unsafe absolute, drive-qualified, or parent-traversal ZIP member paths without modifying the archive, and ignores directory entries ending in `.sh/`.
 
 ## Updating without recompiling shaders
 

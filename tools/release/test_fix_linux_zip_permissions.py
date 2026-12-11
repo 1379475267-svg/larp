@@ -119,6 +119,50 @@ class LinuxZipPermissionsTests(unittest.TestCase):
                     self.assertEqual(stat.S_IFMT(mode), stat.S_IFREG)
                     self.assertEqual(stat.S_IMODE(mode), 0o755)
 
+    def test_check_reports_unsafe_member_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+            unsafe_names = (
+                "Larp/linux/../../outside.sh",
+                "/Larp/linux/absolute.sh",
+                "C:/Larp/linux/drive-absolute.sh",
+                "C:Larp/linux/drive-relative.sh",
+                "//server/share/Larp/linux/unc.sh",
+            )
+            with zipfile.ZipFile(path, "a") as archive:
+                for name in unsafe_names:
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 0
+                    info.external_attr = (stat.S_IFREG | 0o644) << 16
+                    archive.writestr(info, b"#!/usr/bin/env bash\n")
+
+            problems = check_archive(path)
+
+            self.assertEqual(len(problems), len(unsafe_names))
+            for name in unsafe_names:
+                self.assertTrue(
+                    any(name in problem and "unsafe ZIP member path" in problem for problem in problems),
+                    name,
+                )
+
+    def test_fix_rejects_unsafe_member_paths_without_modifying_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.zip"
+            self.make_archive(path)
+            with zipfile.ZipFile(path, "a") as archive:
+                traversal = zipfile.ZipInfo("Larp/linux/../../outside.sh")
+                traversal.create_system = 0
+                traversal.external_attr = (stat.S_IFREG | 0o644) << 16
+                archive.writestr(traversal, b"#!/usr/bin/env bash\n")
+
+            original = path.read_bytes()
+
+            with self.assertRaisesRegex(ValueError, "unsafe ZIP member paths"):
+                fix_archive(path)
+
+            self.assertEqual(path.read_bytes(), original)
+
     def test_fix_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release.zip"
@@ -149,7 +193,7 @@ class LinuxZipPermissionsTests(unittest.TestCase):
                 target = zipfile.ZipInfo("Larp/linux/real.sh")
                 target.create_system = 3
                 target.external_attr = (stat.S_IFREG | 0o755) << 16
-                archive.writestr(target, b"#!/usr/bin/env bash\\n")
+                archive.writestr(target, b"#!/usr/bin/env bash\n")
 
             original = path.read_bytes()
 

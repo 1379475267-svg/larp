@@ -3,9 +3,10 @@
 
 Windows-created ZIPs can carry Unix-looking mode bits while marking each
 entry as FAT. Many Linux unzip tools ignore those bits unless the entry's
-creator system is Unix. This tool marks every ``linux/**/*.sh`` entry as a
+creator system is Unix. This tool marks every linux/**/*.sh entry as a
 Unix regular executable and verifies the rewritten archive before replacing
-it. Only ZIP metadata for those shell scripts is changed.
+it. Only ZIP metadata for those shell scripts is changed. Unsafe absolute,
+drive-qualified, backslash, and parent-traversal member paths are rejected.
 """
 
 from __future__ import annotations
@@ -17,19 +18,48 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+
+def _is_safe_member_name(name: str) -> bool:
+    """Return whether a ZIP member name is a safe relative archive path."""
+    if not name or "\x00" in name or "\\" in name:
+        return False
+
+    posix_path = PurePosixPath(name)
+    windows_path = PureWindowsPath(name)
+    return (
+        not posix_path.is_absolute()
+        and not windows_path.is_absolute()
+        and not windows_path.drive
+        and ".." not in posix_path.parts
+    )
+
+
+def _unsafe_member_names(items: list[zipfile.ZipInfo]) -> list[str]:
+    return [item.filename for item in items if not _is_safe_member_name(item.filename)]
 
 
 def _is_linux_shell_script(name: str) -> bool:
+    if not _is_safe_member_name(name):
+        return False
     path = PurePosixPath(name)
     return not name.endswith("/") and path.suffix == ".sh" and "linux" in path.parts
 
 
 def check_archive(archive: Path) -> list[str]:
-    """Return metadata problems for Linux shell scripts in *archive*."""
+    """Return metadata or unsafe-path problems for Linux release ZIPs."""
     problems: list[str] = []
     with zipfile.ZipFile(archive) as source:
-        scripts = [item for item in source.infolist() if _is_linux_shell_script(item.filename)]
+        entries = source.infolist()
+        unsafe = _unsafe_member_names(entries)
+        if unsafe:
+            return [
+                f"{name}: unsafe ZIP member path; refusing to process"
+                for name in unsafe
+            ]
+
+        scripts = [item for item in entries if _is_linux_shell_script(item.filename)]
         if not scripts:
             return ["no linux/*.sh entries found; is this a Linux release ZIP?"]
 
@@ -53,7 +83,15 @@ def fix_archive(archive: Path) -> int:
     temporary: Path | None = None
     try:
         with zipfile.ZipFile(archive) as source:
-            scripts = [item for item in source.infolist() if _is_linux_shell_script(item.filename)]
+            entries = source.infolist()
+            unsafe = _unsafe_member_names(entries)
+            if unsafe:
+                raise ValueError(
+                    "refusing to rewrite archive with unsafe ZIP member paths: "
+                    + ", ".join(unsafe)
+                )
+
+            scripts = [item for item in entries if _is_linux_shell_script(item.filename)]
             if not scripts:
                 raise ValueError("no linux/*.sh entries found; refusing to rewrite the archive")
 
@@ -90,7 +128,7 @@ def fix_archive(archive: Path) -> int:
 
             with zipfile.ZipFile(temporary, "w") as destination:
                 destination.comment = source.comment
-                for item in source.infolist():
+                for item in entries:
                     updated = copy.copy(item)
                     if _is_linux_shell_script(item.filename):
                         updated.create_system = 3
