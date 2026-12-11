@@ -3416,13 +3416,9 @@ fn create() -> windows::core::Result<Host> {
                     (false, false, "unknown")
                 }
             };
-            match std::env::var("LARP_UMA").ok().as_deref().map(str::trim) {
-                Some("1" | "on" | "true") => {
-                    is_uma = true;
-                    source = "env";
-                }
-                Some("0" | "off" | "false") => {
-                    is_uma = false;
+            match larp_core::switch::asked("LARP_UMA") {
+                Some(asked) => {
+                    is_uma = asked;
                     source = "env";
                 }
                 _ if !is_uma && on_wine() => {
@@ -8178,7 +8174,7 @@ const INLINE_COPY_MAX_BYTES: u64 = 512 << 10;
 /// to the same range, or a compute submission, can otherwise run before it.
 fn inline_small_copies(host: &Host) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("LARP_INLINE_SMALL_COPIES").ok().as_deref() == Some("1")) && host.is_uma()
+    *ASKED.get_or_init(|| larp_core::switch::on("LARP_INLINE_SMALL_COPIES")) && host.is_uma()
 }
 
 /// `LARP_SWEEP_SETTLE=1`: restores the legacy 5 s full-GPU settle before `sweep()`.

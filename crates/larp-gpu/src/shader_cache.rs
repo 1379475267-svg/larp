@@ -93,6 +93,9 @@ fn build() -> &'static [u8; 32] {
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
+        // This hashes their raw text only. A switch read with
+        // `larp_core::switch`'s words also has its resolved value hashed
+        // above, because those words are not among the translator's sources.
         for name in larp_shader::SWITCHES {
             hash.update(name.as_bytes());
             hash.update(b"=");

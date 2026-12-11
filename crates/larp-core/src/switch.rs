@@ -3,8 +3,10 @@
 //!
 //! The switch words: `1`, `on`, `true` and `yes` turn a switch on; `0`,
 //! `off`, `false`, `no` and an empty value turn it off. Any other value turns
-//! the switch on, with a warning. A word variable ([`word`]) takes one of the
-//! words its reader lists. Both ignore case, and surrounding whitespace,
+//! the switch on, with a warning. A switch whose unset value is its reader's
+//! default ([`asked`]) keeps that default for an empty or any other value
+//! (the latter with a warning). A word variable ([`word`]) takes one of the
+//! words its reader lists. All ignore case, and surrounding whitespace,
 //! which cmd keeps: `set LARP_X=0 && ...` stores `"0 "`.
 
 use std::ffi::OsStr;
@@ -26,6 +28,32 @@ fn value_on(name: &str, value: Option<&OsStr>) -> bool {
         Said::Unknown(value) => {
             tracing::warn!("{name}: {value:?} is not a switch word, read as on; use 1 or 0");
             true
+        }
+    }
+}
+
+/// Read a switch whose unset value has a default of the caller's (a
+/// three-state switch): `Some(true)` for an on word, `Some(false)` for an
+/// off word, `None` when unset or empty (a value blanked to clear it), and
+/// `None` with a warning for any other value.
+pub fn asked(name: &str) -> Option<bool> {
+    asked_in(name, std::env::var_os(name).as_deref())
+}
+
+/// [`asked`] of a value already read; `name` is only for the warning.
+pub fn asked_in(name: &str, value: Option<&OsStr>) -> Option<bool> {
+    if value.is_some_and(|v| v.to_string_lossy().trim().is_empty()) {
+        return None;
+    }
+    match said(value) {
+        Said::Unset => None,
+        Said::Off => Some(false),
+        Said::On => Some(true),
+        Said::Unknown(value) => {
+            tracing::warn!(
+                "{name}: {value:?} is not a switch word, its default is kept; use 1 or 0"
+            );
+            None
         }
     }
 }
@@ -69,20 +97,50 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
     let Some(value) = value else {
         return Said::Unset;
     };
-    match value.to_string_lossy().trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => Said::On,
-        "" | "0" | "off" | "false" | "no" => Said::Off,
-        _ => Said::Unknown(value),
+    let word = value.to_string_lossy().trim().to_ascii_lowercase();
+    if ON_WORDS.contains(&word.as_str()) {
+        Said::On
+    } else if word.is_empty() || OFF_WORDS.contains(&word.as_str()) {
+        Said::Off
+    } else {
+        Said::Unknown(value)
     }
 }
 
+/// The words that turn a switch on, and off (besides an empty value), in
+/// lower case. The module docs above and the rows in
+/// `docs/environment-variables.md` spell the words out too.
+const ON_WORDS: [&str; 4] = ["1", "on", "true", "yes"];
+/// See [`ON_WORDS`].
+const OFF_WORDS: [&str; 4] = ["0", "off", "false", "no"];
+
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on, word_in};
+    use super::{Said, asked_in, said, value_on, word_in};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
         said(Some(OsStr::new(value)))
+    }
+
+    /// A three-state switch: the words, unset for the caller's default, and
+    /// an unknown value left to that default too.
+    #[test]
+    fn asked_reads_three_states() {
+        let asked = |v: Option<&str>| asked_in("LARP_TEST", v.map(OsStr::new));
+        assert_eq!(asked(None), None);
+        assert_eq!(asked(Some(" ON ")), Some(true));
+        assert_eq!(asked(Some("yes")), Some(true));
+        assert_eq!(asked(Some("0 ")), Some(false));
+        assert_eq!(asked(Some("")), None);
+        assert_eq!(asked(Some("  ")), None);
+        assert_eq!(asked(Some("maybe")), None);
+        for on in super::ON_WORDS {
+            assert_eq!(asked(Some(on)), Some(true), "{on:?}");
+        }
+        for off in super::OFF_WORDS {
+            assert_eq!(asked(Some(off)), Some(false), "{off:?}");
+        }
     }
 
     #[test]
@@ -112,7 +170,10 @@ mod tests {
 
     #[test]
     fn other_values_are_unknown() {
-        for value in ["2", "00", "offline", "disabled", "\"0\""] {
+        // Near the words, but none of them: a word added to a list fails here.
+        let near = ["y", "n", "t", "f", "enable", "enabled"];
+        let others = ["2", "00", "offline", "disabled", "\"0\""];
+        for value in others.into_iter().chain(near) {
             assert_eq!(
                 said_str(value),
                 Said::Unknown(OsStr::new(value)),
