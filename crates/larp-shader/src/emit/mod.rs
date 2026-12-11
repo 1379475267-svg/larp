@@ -254,17 +254,12 @@ pub fn shader_opt() -> u32 {
 
 /// Whether pixel-shader discard calls are deferred to a unified exit block.
 /// This is an opt-in workaround for an AMD RDNA 2 DXIL compiler miscompile;
-/// it leaves translations unchanged unless LARP_DEFER_DISCARDS=1.
+/// it leaves translations unchanged unless `LARP_DEFER_DISCARDS` is on
+/// ([`larp_core::switch::on`]). Part of the translation: the shader cache
+/// keys on its value as read.
 pub fn defer_pixel_discards() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("LARP_DEFER_DISCARDS").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "on"
-            )
-        })
-    })
+    *ENABLED.get_or_init(|| larp_core::switch::on("LARP_DEFER_DISCARDS"))
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
@@ -542,9 +537,16 @@ enum NoLiveQuads {
     Named(Vec<u64>),
 }
 
-/// The words for every program and for none, as `LARP_NO_LIVE_QUADS` takes them (case aside).
-const NO_LIVE_QUADS_ALL: [&str; 5] = ["1", "on", "all", "true", "yes"];
-const NO_LIVE_QUADS_NONE: [&str; 5] = ["0", "off", "none", "false", "no"];
+/// Whether `word` names every program for `LARP_NO_LIVE_QUADS`: `all` or an on word
+/// ([`larp_core::switch::on_off`]), case and spaces aside.
+fn names_all(word: &str) -> bool {
+    word.trim().eq_ignore_ascii_case("all") || larp_core::switch::on_off(word) == Some(true)
+}
+
+/// Whether `word` names no program for `LARP_NO_LIVE_QUADS`: `none` or an off word.
+fn names_none(word: &str) -> bool {
+    word.trim().eq_ignore_ascii_case("none") || larp_core::switch::on_off(word) == Some(false)
+}
 
 #[cfg(test)]
 fn parse_no_live_quads(value: Option<&str>) -> NoLiveQuads {
@@ -555,14 +557,13 @@ fn parse_no_live_quads(value: Option<&str>) -> NoLiveQuads {
 /// program hash and no word for every program, as written (for the log, [`no_live_quads_unread`]).
 fn read_no_live_quads(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
     let v = value.map(str::trim).unwrap_or_default();
-    let word = v.to_ascii_lowercase();
-    if word.is_empty() {
+    if v.is_empty() {
         return (NoLiveQuads::ByHost, Vec::new());
     }
-    if NO_LIVE_QUADS_NONE.contains(&word.as_str()) {
+    if names_none(v) {
         return (NoLiveQuads::None, Vec::new());
     }
-    if NO_LIVE_QUADS_ALL.contains(&word.as_str()) {
+    if names_all(v) {
         return (NoLiveQuads::All, Vec::new());
     }
     let hash = |h: &str| {
@@ -571,7 +572,7 @@ fn read_no_live_quads(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
     };
     let (mut named, mut unread, mut all) = (Vec::new(), Vec::new(), false);
     for entry in v.split(',').map(str::trim).filter(|h| !h.is_empty()) {
-        if NO_LIVE_QUADS_ALL.contains(&entry.to_ascii_lowercase().as_str()) {
+        if names_all(entry) {
             all = true;
         } else if let Some(h) = hash(entry) {
             named.push(h);

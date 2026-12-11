@@ -97,13 +97,27 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
     let Some(value) = value else {
         return Said::Unset;
     };
-    let word = value.to_string_lossy().trim().to_ascii_lowercase();
+    let text = value.to_string_lossy();
+    match on_off(&text) {
+        Some(true) => Said::On,
+        Some(false) => Said::Off,
+        None if text.trim().is_empty() => Said::Off,
+        None => Said::Unknown(value),
+    }
+}
+
+/// What `text` says as a switch word, with no warning: `Some(true)` for an
+/// on word, `Some(false)` for an off word, `None` for anything else (an
+/// empty value included). For a reader whose variable takes other values
+/// beside the switch words, as a list.
+pub fn on_off(text: &str) -> Option<bool> {
+    let word = text.trim().to_ascii_lowercase();
     if ON_WORDS.contains(&word.as_str()) {
-        Said::On
-    } else if word.is_empty() || OFF_WORDS.contains(&word.as_str()) {
-        Said::Off
+        Some(true)
+    } else if OFF_WORDS.contains(&word.as_str()) {
+        Some(false)
     } else {
-        Said::Unknown(value)
+        None
     }
 }
 
@@ -116,7 +130,7 @@ const OFF_WORDS: [&str; 4] = ["0", "off", "false", "no"];
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, asked_in, said, value_on, word_in};
+    use super::{Said, asked_in, on_off, said, value_on, word_in};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
@@ -140,6 +154,25 @@ mod tests {
         }
         for off in super::OFF_WORDS {
             assert_eq!(asked(Some(off)), Some(false), "{off:?}");
+        }
+    }
+
+    /// The words alone, for a reader with values of its own: no empty value,
+    /// nothing else.
+    #[test]
+    fn on_off_reads_only_the_words() {
+        for on in super::ON_WORDS {
+            assert_eq!(
+                on_off(&format!(" {} ", on.to_ascii_uppercase())),
+                Some(true),
+                "{on:?}"
+            );
+        }
+        for off in super::OFF_WORDS {
+            assert_eq!(on_off(off), Some(false), "{off:?}");
+        }
+        for other in ["", " ", "all", "none", "c10e7d95d8266d2a", "maybe"] {
+            assert_eq!(on_off(other), None, "{other:?}");
         }
     }
 

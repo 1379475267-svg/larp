@@ -74,9 +74,10 @@ fn build() -> &'static [u8; 32] {
         // for them then), whether AMD BVH atomic fences are active, and the
         // switches whose default depends on the host (`LARP_HEAP_FIRST_LANE`,
         // `LARP_COHERENT_VIEWS`, `LARP_LOOP_EXIT`, `LARP_JOIN_EDGES`) as this
-        // host takes them: their names in `SWITCHES` below see only what the
-        // environment says. And the NVIDIA float forms (`LARP_HOST_FLOAT`),
-        // which are 0 on any other host.
+        // host takes them, and `LARP_DEFER_DISCARDS` as read: their names in
+        // `SWITCHES` below see only what the environment says. And the
+        // NVIDIA float forms (`LARP_HOST_FLOAT`), which are 0 on any other
+        // host.
         hash.update(&[
             u8::from(larp_shader::emit::host_uses_wave32()),
             u8::from(larp_shader::emit::bvh_fences_enabled()),
@@ -84,6 +85,7 @@ fn build() -> &'static [u8; 32] {
             u8::from(larp_shader::emit::coherent_views_enabled()),
             u8::from(larp_shader::emit::loop_exit()),
             u8::from(larp_shader::emit::join_edges()),
+            u8::from(larp_shader::emit::defer_pixel_discards()),
             // Whether functions return from one block (under Wine).
             u8::from(larp_shader::emit::single_return()),
         ]);

@@ -205,13 +205,13 @@ pub(crate) fn texture(
 
 /// Whether the title's texture objects that would be committed are placed
 /// in the pools' heaps instead ([`title_piece`]): `LARP_TITLE_TEXTURES_IN_HEAPS`
-/// (opt-in: `1`, `on`, `true` or `yes`), and only under Wine, where
+/// (opt-in, [`larp_core::switch::on`]), and only under Wine, where
 /// vkd3d-proton frees a committed texture's chunk with its last texture
 /// (#1181). On native Windows the switch is ignored: committed, as before.
 pub(crate) fn title_textures_in_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = title_textures_flag(std::env::var("LARP_TITLE_TEXTURES_IN_HEAPS").ok().as_deref());
+        let asked = larp_core::switch::on("LARP_TITLE_TEXTURES_IN_HEAPS");
         let on = asked && crate::host::on_wine();
         if asked {
             tracing::info!(
@@ -223,11 +223,6 @@ pub(crate) fn title_textures_in_heaps() -> bool {
         }
         on
     })
-}
-
-/// `LARP_TITLE_TEXTURES_IN_HEAPS` read: off unless `1`, `on`, `true` or `yes`.
-fn title_textures_flag(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 /// A piece of a heap of the pools for a title's texture object, which the
@@ -469,17 +464,6 @@ mod tests {
         assert!(fits_a_heap(SMALL_CARD_BLOCK, 64 << 10, SMALL_CARD_BLOCK));
         assert!(!fits_a_heap(u64::MAX, 64 << 10, BLOCK));
         assert!(!fits_a_heap(4096, 0, BLOCK));
-    }
-
-    #[test]
-    fn title_textures_flag_defaults_off_and_respects_on_values() {
-        assert!(!title_textures_flag(None));
-        for on in ["1", "on", "ON", "true", "Yes", " 1 ", "1\r\n"] {
-            assert!(title_textures_flag(Some(on)), "{on:?} should place title textures in heaps");
-        }
-        for off in ["", "0", "off", "OFF", "false", "No", " 0 ", "0\r\n", "2"] {
-            assert!(!title_textures_flag(Some(off)), "{off:?} should leave title textures committed");
-        }
     }
 
     /// #1181: the title reads some textures after it releases them. A title

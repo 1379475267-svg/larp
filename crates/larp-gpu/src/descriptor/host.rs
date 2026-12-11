@@ -346,8 +346,7 @@ pub(crate) fn probe_view_limit() {
         // end 606,782, heap view 606,783). Giving AMD `UNCAPPED_VIEWS` (2,097,152) shifted
         // those slots so lighting & RT shadows read garbage and rendered pitch black!
         // `LARP_VIEW_HEAP=uncapped` opts back into the larger heap if needed.
-        let uncapped = std::env::var("LARP_VIEW_HEAP")
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("uncapped"));
+        let uncapped = larp_core::switch::word("LARP_VIEW_HEAP", &["uncapped"]).is_some();
         // Other vendors keep the larger heap when every replacement has its
         // variant for it (as before the port).
         let missing_wide_variants = crate::shader_replace::missing_wide_variants();
