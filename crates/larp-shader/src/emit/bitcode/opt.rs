@@ -2270,11 +2270,13 @@ impl Module {
         }
         let mut index_kinds = self.heap_index_kinds();
         // Two values that index handles of different kinds stay two (see
-        // `heap_index_kinds`); a merge makes the kept one index both kinds.
+        // `heap_index_kinds`): a merge must not make one value index both
+        // kinds where neither did. Where one of the two indexes both kinds
+        // already, the merge makes no new such value.
         let kinds_apart = |kinds: &[u8], i: u32, first: V| {
             let V::Inst(f) = first else { return false };
             let (a, b) = (kinds[i as usize], kinds[f as usize]);
-            a != 0 && b != 0 && a != b
+            a != 0 && b != 0 && a | b != a && a | b != b
         };
         // A value kept apart from the first of its key (by kind, above) is the
         // first of its own kind for that key: later equal values of that kind
