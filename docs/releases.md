@@ -27,11 +27,11 @@ The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cm
 
 ## Linux ZIP executable permissions
 
-When preparing a Linux release ZIP on Windows, set the ZIP creator system to Unix for every `linux/**/*.sh` entry; Unix mode bits alone are not sufficient. Before uploading the archive, run:
+When preparing the Linux **FULL** ZIP on Windows, set the ZIP creator system to Unix for every `linux/**/*.sh` entry; Unix mode bits alone are not sufficient. The UPDATE ZIP does not carry these setup scripts, so run this check on the FULL archive before uploading:
 
 ```sh
-python tools/release/fix_linux_zip_permissions.py path/to/linux-release.zip --fix
-python tools/release/fix_linux_zip_permissions.py path/to/linux-release.zip --check
+python tools/release/fix_linux_zip_permissions.py path/to/linux-FULL.zip --fix
+python tools/release/fix_linux_zip_permissions.py path/to/linux-FULL.zip --check
 ```
 
 The repair is atomic and changes only the ZIP metadata for Linux shell scripts. The check command should pass before the asset is published.
