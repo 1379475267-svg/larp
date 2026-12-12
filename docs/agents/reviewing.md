@@ -8,11 +8,12 @@ section 4 first; this guide covers the review after it.
 
 - Read every existing review and comment first, and review the PR's exact
   head commit.
-- A reviewer may lack context the author has. Authors answer a finding with
-  the reason instead of silently changing course, in a new comment rather than
-  an edit, so other people's agents see the reply.
-- After a full first round, later rounds review only what changed since the
-  last reviewed commit.
+- A reviewer may lack context the author has. If you are the author, answer a
+  finding with the reason instead of silently changing course, in a new
+  comment rather than an edit, so other people's agents see the reply.
+- After a full first round, later rounds review the PR's own changes since
+  the last reviewed commit (not commits merged in from `main`), reading the
+  earlier code a new change touches. Say which commits you reviewed.
 - Read past the hunk: the callers of changed functions, the code around
   them, and the tests that cover them.
 
@@ -31,18 +32,22 @@ section 4 first; this guide covers the review after it.
 - Keep findings to this PR's changes. Problems that also exist on `main` go in
   a separate list, labelled pre-existing.
 - End with what you did not check (a platform, a path, hardware runs).
+- Verdict (AGENTS.md section 4): any blocker or should is `REQUEST-CHANGES`;
+  only nits is `APPROVE`, or `COMMENT` while a needed runtime or hardware
+  check hasn't run. Pre-existing problems alone never block.
 
-Accepted: "blocker: `replacement.hlsl:120` declares the view `float4`, but the
-descriptor the title binds is `R32_UINT`; a typed load whose type differs
-from the view format is undefined. Declare it `uint` (coding.md, Replacing
-console behaviour)."
+Accepted: "should: `batch.rs:114` clears `buf`, then line 120 reads
+`buf.len()`, so an empty batch reports the previous batch's size. Read the
+length before the clear."
 
 Rejected: "This might cause issues on some systems; consider more testing."
 
 ## Checklist
 
-The rules in `docs/agents/coding.md` and `docs/agents/testing.md`, as
-questions. Each "no" is a finding.
+The hard invariants and PR rules in AGENTS.md sections 1 and 3 apply too.
+Below, the rules in `docs/agents/coding.md` and `docs/agents/testing.md` as
+questions; open the rule's section there when a question is unclear. Each
+"no" is a should, or a blocker when you can state the concrete failure.
 
 Code:
 
@@ -65,15 +70,21 @@ Code:
   PR numbers or people? Are commit messages free of AI-attribution trailers
   and session notes?
 - Evidence: does a performance, shader or GPU claim carry before/after
-  numbers from the same machine?
+  numbers as coding.md's evidence section asks?
+- Currency: was `main` merged in rather than a rebase force-pushed, and does
+  a stacked PR name the PR it builds on?
 
 Tests:
 
-- Is there a regression test, and was it shown failing on the old code?
+- Does a bug fix carry a regression test (AGENTS.md lists the exempt PR
+  kinds), shown failing on the old code?
 - Does each test sit in the test module or file for the subject it tests?
 - Do expected values come from the spec, the format or the original, rather
   than locking in the code's current output?
-- Is it free of timing, shared log capture and unlocked process-wide state?
+- Is it free of timing, shared log capture and unisolated process-wide state?
+- Does the evidence show every test binary's `test result:` line, not only an
+  exit code?
+- Do slow and hardware suites stay out of the default `cargo test` run?
 
 ## Approving fork CI runs
 
