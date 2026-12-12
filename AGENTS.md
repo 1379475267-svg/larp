@@ -2,6 +2,12 @@
 
 Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex, Cursor, Copilot, custom harnesses) and contributors must follow these rules before creating issues, opening PRs, or posting reviews.
 
+## Read Before You Act
+- Before writing or changing code, or preparing a PR, read `docs/agents/coding.md` and follow it.
+- Before writing, changing or running a test, read `docs/agents/testing.md` and follow it.
+- Before reviewing a PR (as a reviewer, or when asked to check one) or approving a fork CI run, read `docs/agents/reviewing.md` and follow it.
+- Before working on NVIDIA Reflex 2 Frame Warp, read `docs/agents/reflex2-framewarp.md` and follow it.
+
 ## 1. Hard Invariants (Never Violate)
 - **PSO blob scoping (`crates/larp-gpu/src/pipeline/blobs.rs`):** Never weaken native Windows per-adapter / per-driver / per-PIX scoping. `legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass.
 - **Platform gating (`CONTRIBUTING.md` Rule 2):** AMD-only and Linux/Wine-only workarounds must be gated behind `is_amd()` / `on_wine()` or target `amd-test` / `linux-test` — never break Windows NVIDIA `main`. A change that is correct and no slower everywhere ships everywhere; a gate tests the property that causes the problem, not a stand-in for it (`docs/agents/coding.md`).
@@ -77,10 +83,5 @@ Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex,
 - **Revert first on regressions:** When a merged PR causes a confirmed visual, crash, or performance regression, **revert it first** cleanly instead of stacking speculative band-aid fixes on top of a broken commit.
 
 ## 6. Instruction Files Stay Lean
-- `AGENTS.md` (and `CLAUDE.md`, which imports it) holds only invariants and one-line rules; agents load it whole on every task. Detail goes in one doc per activity under `docs/agents/` (`coding.md`, `reviewing.md`, `testing.md`; later e.g. `debugging.md`, `issues.md`), read only for that activity. A new rule adds one line here and its explanation in the activity's doc, not a new file.
+- `AGENTS.md` (and `CLAUDE.md`, which imports it) holds only invariants and one-line rules; agents load it whole on every task. Detail goes in one doc per activity under `docs/agents/` (`coding.md`, `reviewing.md`, `testing.md`; later e.g. `debugging.md`, `issues.md`), read only for that activity. A new rule adds one line here and its explanation in the activity's doc, not a new file. A new doc adds its trigger line to "Read Before You Act".
 
-## 7. Which Doc to Read
-- Read `docs/agents/coding.md` before writing code or preparing a PR.
-- Read `docs/agents/testing.md` before writing, changing or running tests.
-- Read `docs/agents/reviewing.md` before reviewing a PR or approving a fork CI run.
-- Read `docs/agents/reflex2-framewarp.md` only when working on NVIDIA Reflex 2 Frame Warp.

@@ -1,6 +1,10 @@
 # Reviewing: details for AGENTS.md
 
-## Reviewing a PR
+This guide applies to every PR review, by a person or an agent, and to an
+agent asked to check a PR. Run the "Should This Land?" gate in AGENTS.md
+section 4 first; this guide covers the review after it.
+
+## Before reading the diff
 
 - Read every existing review and comment first, and review the PR's exact
   head commit.
@@ -9,25 +13,67 @@
   an edit, so other people's agents see the reply.
 - After a full first round, later rounds review only what changed since the
   last reviewed commit.
+- Read past the hunk: the callers of changed functions, the code around
+  them, and the tests that cover them.
 
-## Check the rules, not only for bugs
+## Reporting findings
 
-A diff can be correct line by line and still break a rule. Read past the hunk
-for each of these (`docs/agents/coding.md` and `docs/agents/testing.md`):
+- Label each finding **blocker** (wrong behaviour, data loss, a crash, a
+  broken invariant or hard rule), **should** (a rule broken or a real risk,
+  fix before merge) or **nit** (style or wording; optional).
+- Tie each finding to a concrete failure (the input or state, then the wrong
+  result) or to a rule by name (from AGENTS.md or `docs/agents/`). A finding
+  with neither is a nit at most.
+- Quote `file:line` on the PR's head commit. Don't speculate about code you
+  didn't read.
+- Say what to change, in code terms. Findings are about the code, its tests
+  and its PR text, not about how the author worked.
+- Keep findings to this PR's changes. Problems that also exist on `main` go in
+  a separate list, labelled pre-existing.
+- End with what you did not check (a platform, a path, hardware runs).
 
-- Changing shared code: the callers of every changed shared function.
-- Gates: the property each new gate stands for.
-- Replacing console behaviour: the original, not the replacement itself.
-- Tests prove a contract: where the expected values come from.
-- Shared helpers: logic that already exists elsewhere.
+Accepted: "blocker: `replacement.hlsl:120` declares the view `float4`, but the
+descriptor the title binds is `R32_UINT`; a typed load whose type differs
+from the view format is undefined. Declare it `uint` (coding.md, Replacing
+console behaviour)."
 
-A finding names a concrete failure (the input or state, then the wrong result)
-or the rule it breaks.
+Rejected: "This might cause issues on some systems; consider more testing."
 
-Accepted: "The new sleep in `<function>` runs on all its callers; `<caller>`
-is on the device-removed path and must exit at once."
+## Checklist
 
-Rejected: "This might cause issues on some systems."
+The rules in `docs/agents/coding.md` and `docs/agents/testing.md`, as
+questions. Each "no" is a finding.
+
+Code:
+
+- One purpose: does every file and line serve the PR's stated fix or feature?
+- Shared code: is the change right for every caller of each changed shared
+  function, including error and exit paths?
+- Commands and scripts: does anything that acts on many PRs, issues or files
+  list its targets before acting, and touch only those?
+- Shared helpers: does new code call the existing helper rather than repeat
+  its logic, and is there one source rather than copies kept equal by a test?
+- Replacements: does code that reproduces console behaviour match the
+  original's types, view formats and arithmetic, with every deviation stated?
+- Gates: does each new gate test the property that causes the problem, and
+  is a vendor or Wine gate only on a workaround for that vendor or Wine?
+- Module conventions: does code in an existing module use its neighbours'
+  error type and style?
+- Switches: does each new `LARP_*` or `options.ini` switch have a plan to
+  become the default or be removed?
+- Comments and commits: do comments state constraints rather than history,
+  PR numbers or people? Are commit messages free of AI-attribution trailers
+  and session notes?
+- Evidence: does a performance, shader or GPU claim carry before/after
+  numbers from the same machine?
+
+Tests:
+
+- Is there a regression test, and was it shown failing on the old code?
+- Does each test sit in the test module or file for the subject it tests?
+- Do expected values come from the spec, the format or the original, rather
+  than locking in the code's current output?
+- Is it free of timing, shared log capture and unlocked process-wide state?
 
 ## Approving fork CI runs
 
