@@ -10,6 +10,30 @@
 - After a full first round, later rounds review only what changed since the
   last reviewed commit.
 
+## Check the rules, not only for bugs
+
+A diff can be correct line by line and still break a rule in
+`docs/agents/coding.md` or `docs/agents/testing.md`. For each, read past the
+hunk:
+
+- What it reaches: the callers of every changed shared function.
+- Gates: what property each new gate stands for, and whether the code tests
+  that property.
+- Replacements: compared with the console's original (types, formats,
+  arithmetic), not with themselves.
+- Tests: where the expected values come from, and whether the test fails on
+  the old code.
+- Copies: logic that already exists elsewhere, and tests that keep copies
+  equal.
+
+A finding names a concrete failure (the input or state, then the wrong result)
+or the rule it breaks.
+
+Accepted: "`fatal()` now sleeps 5 s; its callers in `<files>` include the
+device-removed path, which must exit at once."
+
+Rejected: "This might cause issues on some systems."
+
 ## Approving fork CI runs
 
 A fork PR's `pull_request` CI run gets a read-only `GITHUB_TOKEN` and no
