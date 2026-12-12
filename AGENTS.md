@@ -4,7 +4,7 @@ Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex,
 
 ## 1. Hard Invariants (Never Violate)
 - **PSO blob scoping (`crates/larp-gpu/src/pipeline/blobs.rs`):** Never weaken native Windows per-adapter / per-driver / per-PIX scoping. `legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass.
-- **Platform gating (`CONTRIBUTING.md` Rule 2):** AMD-only and Linux/Wine-only workarounds must be gated behind `is_amd()` / `on_wine()` or target `amd-test` / `linux-test` — never break Windows NVIDIA `main`. A change that helps every platform ships everywhere; gate on the property that causes the problem, not a stand-in for it (`docs/agents/coding.md`).
+- **Platform gating (`CONTRIBUTING.md` Rule 2):** AMD-only and Linux/Wine-only workarounds must be gated behind `is_amd()` / `on_wine()` or target `amd-test` / `linux-test` — never break Windows NVIDIA `main`. A change that is correct and no slower everywhere ships everywhere; a gate tests the property that causes the problem, not a stand-in for it (`docs/agents/coding.md`).
 - **No binaries or copyrighted assets:** Never commit `.exe`, `.dll`, `.pdb`, `.zip`, game dumps, proprietary SDKs, or trademarked game titles.
 - **Pure LF on `linux/*`:** Every `linux/*.sh` and `linux/*.env` file must be pure LF (`0` CR bytes) and pass `bash -n`.
 - **Valid `locales/*.json`:** Every locale file must parse as valid UTF-8 JSON (checked in Hygiene CI).
@@ -39,10 +39,10 @@ Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex,
   - **Mega-PR bundles & speculative refactors:** One focused change per PR so `git bisect` stays clean.
 - **State net cost:** In the PR body, state approximate lines added/removed, any new `LARP_*` flags, and any new hot-path work.
 - **Use and write shared helpers:** when code reads, parses or decides something another part of larp also does, call the existing helper, or add one and move the copies onto it, so behaviour can't drift between copies. Example: every on/off `LARP_*` switch goes through `larp_core::switch::on` (`docs/agents/coding.md`).
-- **One purpose per PR:** every file, line and test in it serves the stated fix or feature; a test goes in the test module or file of the code it covers, not in whichever test file already runs.
-- **Check everything a change reaches:** before changing a shared function, list its callers and check the new behaviour is right for each; before a script or command acts on many items (PRs, issues, files), list exactly what it will touch and run it on that list.
-- **Replacements match the original:** code that reproduces the console's behaviour (a shader replacement, an HLE function) keeps the original's data types, view formats and arithmetic; a deliberate deviation is stated in a comment and in the PR.
-- **Repo text describes the code:** comments and docs state what the code can't show; PR numbers, people, dates and history go in the commit message. Commit messages carry no AI-attribution trailers or session notes.
+- **One purpose per PR:** every file and line in it serves the stated fix or feature (`docs/agents/coding.md`); a test goes in the test module or file for the code it covers (`docs/agents/testing.md`).
+- **Check everything a change reaches:** before changing a shared function, list its callers and check the new behaviour is right for each; before a script or command acts on many items (PRs, issues, files), list exactly what it will touch and run it on that list (`docs/agents/coding.md`).
+- **Replacements match the original:** code that reproduces the console's behaviour (a shader replacement, an HLE function) keeps the original's data types, view formats and arithmetic; a deliberate deviation is stated in a comment and in the PR (`docs/agents/coding.md`).
+- **Repo text describes the code:** comments and docs state what the code can't show; PR numbers, people, dates and history go in the commit message (the backlog issues named here are pointers, not history). Commit messages carry no AI-attribution trailers or session notes (`docs/agents/coding.md`).
 - **Before / After evidence required for `perf`, `shader`, and `gpu` PRs:** Include measured numbers (`larp translate --jobs 8 <path>` wall time — pass the same input path for both measurements, or use the same `LARP_GAME_DIR` when omitting the path — DXIL byte delta, FPS / frame-time p99, or VRAM/RAM delta). For `larp-shader/`, confirm both **wave32 (NVIDIA)** and **wave64 (AMD)** impact. For `larp-gpu/` / RT, check D3D12/Vulkan spec validity (Debug Layer / validation / DRED).
 - **Regression test required (code/bugfix PRs):** Add a unit test covering the fixed edge case or invariant (not required for pure `docs/`, `locales/*.json`, or `linux/*.sh` PRs).
 - **Tests prove a contract:** expected values come from the spec, the format or the console's original, never from the code's current output (`docs/agents/testing.md`).
@@ -78,6 +78,8 @@ Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex,
 
 ## 6. Instruction Files Stay Lean
 - `AGENTS.md` (and `CLAUDE.md`, which imports it) holds only invariants and one-line rules; agents load it whole on every task. Detail goes in one doc per activity under `docs/agents/` (`coding.md`, `reviewing.md`, `testing.md`; later e.g. `debugging.md`, `issues.md`), read only for that activity. A new rule adds one line here and its explanation in the activity's doc, not a new file.
+
+## 7. Which Doc to Read
 - Read `docs/agents/coding.md` before writing code or preparing a PR.
 - Read `docs/agents/testing.md` before writing, changing or running tests.
 - Read `docs/agents/reviewing.md` before reviewing a PR or approving a fork CI run.

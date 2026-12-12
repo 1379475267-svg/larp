@@ -12,25 +12,20 @@
 
 ## Check the rules, not only for bugs
 
-A diff can be correct line by line and still break a rule in
-`docs/agents/coding.md` or `docs/agents/testing.md`. For each, read past the
-hunk:
+A diff can be correct line by line and still break a rule. Read past the hunk
+for each of these (`docs/agents/coding.md` and `docs/agents/testing.md`):
 
-- What it reaches: the callers of every changed shared function.
-- Gates: what property each new gate stands for, and whether the code tests
-  that property.
-- Replacements: compared with the console's original (types, formats,
-  arithmetic), not with themselves.
-- Tests: where the expected values come from, and whether the test fails on
-  the old code.
-- Copies: logic that already exists elsewhere, and tests that keep copies
-  equal.
+- Changing shared code: the callers of every changed shared function.
+- Gates: the property each new gate stands for.
+- Replacing console behaviour: the original, not the replacement itself.
+- Tests prove a contract: where the expected values come from.
+- Shared helpers: logic that already exists elsewhere.
 
 A finding names a concrete failure (the input or state, then the wrong result)
 or the rule it breaks.
 
-Accepted: "`fatal()` now sleeps 5 s; its callers in `<files>` include the
-device-removed path, which must exit at once."
+Accepted: "The new sleep in `<function>` runs on all its callers; `<caller>`
+is on the device-removed path and must exit at once."
 
 Rejected: "This might cause issues on some systems."
 
